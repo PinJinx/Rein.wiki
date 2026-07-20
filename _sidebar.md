@@ -4,21 +4,21 @@
 
 ##  
 
-* [Overview](/overview)
-* [Server Layer](/server)
-* [WebRTC Signaling](/webrtc-signaling)
-* [Input System](/input-system)
-* [Screen Streaming](/screen-streaming)
-* [Platform Drivers](/drivers)
-* [Authentication & Security](/auth)
-* [Client Layer](/client)
-* [Electron Wrapper](/electron)
+* [Overview](overview)
+* [Server Layer](server)
+* [WebRTC Signaling](webrtc-signaling)
+* [Input System](input-system)
+* [Screen Streaming](screen-streaming)
+* [Platform Drivers](drivers)
+* [Authentication & Security](auth)
+* [Client Layer](client)
+* [Electron Wrapper](electron)
 
 ## Guides
 
-* [Development Guide](/development)
-* [Configuration Reference](/configuration)
+* [Development Guide](development)
+* [Configuration Reference](configuration)
 
 ## API
 
-* [HTTP & DataChannel API](/endpoints)
+* [HTTP & DataChannel API](endpoints)
