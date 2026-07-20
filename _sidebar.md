@@ -1,24 +1,24 @@
 # Summary
 
-* [Welcome to Rein](Home.md)
+* [Welcome to Rein](Home)
 
 ## Architecture
 
-* [Overview](architecture/overview.md)
-* [Server Layer](architecture/server.md)
-* [WebRTC Signaling](architecture/webrtc-signaling.md)
-* [Input System](architecture/input-system.md)
-* [Screen Streaming](architecture/screen-streaming.md)
-* [Platform Drivers](architecture/drivers.md)
-* [Authentication & Security](architecture/auth.md)
-* [Client Layer](architecture/client.md)
-* [Electron Wrapper](architecture/electron.md)
+* [Overview](architecture/overview)
+* [Server Layer](architecture/server)
+* [WebRTC Signaling](architecture/webrtc-signaling)
+* [Input System](architecture/input-system)
+* [Screen Streaming](architecture/screen-streaming)
+* [Platform Drivers](architecture/drivers)
+* [Authentication & Security](architecture/auth)
+* [Client Layer](architecture/client)
+* [Electron Wrapper](architecture/electron)
 
 ## Guides
 
-* [Development Guide](guides/development.md)
-* [Configuration Reference](guides/configuration.md)
+* [Development Guide](guides/development)
+* [Configuration Reference](guides/configuration)
 
 ## API
 
-* [HTTP & DataChannel API](api/endpoints.md)
+* [HTTP & DataChannel API](api/endpoints)
