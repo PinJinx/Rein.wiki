@@ -1,5 +1,3 @@
-# Development Guide
-
 This guide covers everything needed to get Rein running locally, contribute code, and test across platforms.
 
 ---
