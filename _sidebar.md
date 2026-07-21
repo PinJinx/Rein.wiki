@@ -11,7 +11,6 @@
 * [Screen Streaming](screen-streaming)
 * [Platform Drivers](Platform-Drivers)
 * [Authentication & Security](Authentication-&-Security)
-* [Client Layer](Client-Layer)
 * [Electron Wrapper](electron)
 
 ## Guides
