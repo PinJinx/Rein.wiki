@@ -5,8 +5,8 @@
 ##  
 
 * [Overview](overview)
-* [Server Layer](server-architecture)
-* [WebRTC Signaling](webrtc-signaling)
+* [Server Architecture](server-architecture)
+* [Signaling Architecture](signaling-architecture)
 * [Input System](input-system)
 * [Screen Streaming](screen-streaming)
 * [Platform Drivers](drivers)
