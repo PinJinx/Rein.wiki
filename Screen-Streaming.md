@@ -149,20 +149,6 @@ If the normal capture pipeline cannot start—for example, because screen captur
 
 ---
 
-# Installing GStreamer
-
-Rein automatically checks whether GStreamer is installed during setup.
-
-The installation process varies by platform:
-
-- **Linux** uses the system installation.
-- **macOS** installs the official GStreamer package if necessary.
-- **Windows** downloads and installs the official binaries.
-
-When launching the pipeline, Rein also locates the required plugins and configures the necessary environment variables automatically.
-
----
-
 # Streaming Parameters
 
 | Setting | Value |
