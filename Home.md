@@ -10,7 +10,7 @@ The project is a **GSoC 2026** project under [AOSSIE](https://aossie.gitlab.io/)
 
 | Section | Description |
 |---|---|
-| [Architecture Overview](overview) | End-to-end system design and system data flow |
+| [Architecture Overview](Architecture-Overview) | End-to-end system design and system data flow |
 | [Server Architecture](server-architecture) | Nitro server architecture, session management, and shared state |
 | [Signaling Architecture](signaling-architecture) | HTTP APIs, SSE signaling, WebRTC negotiation, and ICE exchange |
 | [Input System](input-system) | Gesture recognition and cross-platform input injection |
