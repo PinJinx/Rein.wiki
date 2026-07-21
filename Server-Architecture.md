@@ -1,5 +1,3 @@
-# Server Architecture
-
 Rein uses a lightweight **Node.js HTTP server** that powers all backend functionality, including signaling, authentication, session management, configuration, and communication with the GStreamer streaming pipeline.
 
 During development, the server is embedded into the Vite development server. In production, it runs as a standalone Nitro application. Regardless of the environment, the same API and request handling logic is used.
