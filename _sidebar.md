@@ -9,15 +9,15 @@
 * [Signaling Architecture](signaling-architecture)
 * [Input System](input-system)
 * [Screen Streaming](screen-streaming)
-* [Platform Drivers](drivers)
-* [Authentication & Security](auth)
-* [Client Layer](client)
+* [Platform Drivers](Platform-Drivers)
+* [Authentication & Security](Authentication-&-Security)
+* [Client Layer](Client-Layer)
 * [Electron Wrapper](electron)
 
 ## Guides
 
-* [Development Guide](development)
-* [Configuration Reference](configuration)
+* [Development Guide](Development-Guide)
+* [Configuration Reference](Configuration-Reference)
 
 ## API
 
