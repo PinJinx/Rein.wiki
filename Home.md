@@ -16,24 +16,24 @@ The project is a **GSOC 2026 project** under [AOSSIE](https://aossie.gitlab.io/)
 
 | Section | Description |
 |---|---|
-| [Architecture Overview](./architecture/overview.md) | End-to-end system design & data flow |
-| [Server Layer](./architecture/server.md) | Nitro/Vite HTTP signaling server internals |
-| [WebRTC Signaling](./architecture/webrtc-signaling.md) | Session management, SDP, ICE, SSE bridge |
-| [Input System](./architecture/input-system.md) | Cross-platform input injection pipeline |
-| [Screen Streaming](./architecture/screen-streaming.md) | GStreamer WHIP pipeline & capture providers |
-| [Client Layer](./architecture/client.md) | React frontend, gestures, data channels |
-| [Authentication & Security](./architecture/auth.md) | Token store, auth flow, security model |
-| [Platform Drivers](./architecture/drivers.md) | Linux uinput, macOS CoreGraphics, Windows SendInput |
-| [Electron Wrapper](./architecture/electron.md) | Desktop app packaging |
-| [Development Guide](./guides/development.md) | Setup, running, testing |
-| [Configuration Reference](./guides/configuration.md) | All config options |
-| [API Reference](./api/endpoints.md) | Full HTTP API documentation |
+| [Architecture Overview](overview) | End-to-end system design & data flow |
+| [Server Layer](server) | Nitro/Vite HTTP signaling server internals |
+| [WebRTC Signaling](webrtc-signaling) | Session management, SDP, ICE, SSE bridge |
+| [Input System](input-system) | Cross-platform input injection pipeline |
+| [Screen Streaming](screen-streaming) | GStreamer WHIP pipeline & capture providers |
+| [Client Layer](client) | React frontend, gestures, data channels |
+| [Authentication & Security](auth) | Token store, auth flow, security model |
+| [Platform Drivers](drivers) | Linux uinput, macOS CoreGraphics, Windows SendInput |
+| [Electron Wrapper](electron) | Desktop app packaging |
+| [Development Guide](development) | Setup, running, testing |
+| [Configuration Reference](configuration) | All config options |
+| [API Reference](endpoints) | Full HTTP API documentation |
 
 ---
 
 ## Quick Navigation
 
-- **New to Rein?** Start with the [Architecture Overview](/overview)
-- **Want to contribute?** Read the [Development Guide](/development)
-- **Integrating via API?** See the [API Reference](/endpoints)
-- **Platform-specific setup?** Check [Platform Drivers](/drivers)
+- **New to Rein?** Start with the [Architecture Overview](overview)
+- **Want to contribute?** Read the [Development Guide](development)
+- **Integrating via API?** See the [API Reference](endpoints)
+- **Platform-specific setup?** Check [Platform Drivers](drivers)
