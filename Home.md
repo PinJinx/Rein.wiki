@@ -33,7 +33,7 @@ The project is a **GSOC 2026 project** under [AOSSIE](https://aossie.gitlab.io/)
 
 ## Quick Navigation
 
-- **New to Rein?** Start with the [Architecture Overview](./architecture/overview.md)
-- **Want to contribute?** Read the [Development Guide](./guides/development.md)
-- **Integrating via API?** See the [API Reference](./api/endpoints.md)
-- **Platform-specific setup?** Check [Platform Drivers](./architecture/drivers.md)
+- **New to Rein?** Start with the [Architecture Overview](/overview)
+- **Want to contribute?** Read the [Development Guide](/development)
+- **Integrating via API?** See the [API Reference](/endpoints)
+- **Platform-specific setup?** Check [Platform Drivers](/drivers)
