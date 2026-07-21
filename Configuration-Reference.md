@@ -1,5 +1,3 @@
-# Configuration Reference
-
 All configuration is stored in `src/server-config.json`. This file is read at startup and updated at runtime via `POST /api/config`.
 
 ---
