@@ -1,5 +1,3 @@
-# Architecture Overview
-
 Rein follows a layered peer-to-peer architecture where high-frequency data is exchanged directly between the client and host, with the server serving purely as a signaling broker.
 
 ---
