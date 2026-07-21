@@ -5,7 +5,7 @@
 ##  
 
 * [Overview](overview)
-* [Server Layer](server)
+* [Server Layer](server-architecture)
 * [WebRTC Signaling](webrtc-signaling)
 * [Input System](input-system)
 * [Screen Streaming](screen-streaming)
