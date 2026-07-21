@@ -1,5 +1,3 @@
-# Authentication & Security
-
 Rein's security model is designed for **local network use** — it doesn't assume a public internet threat model, but does protect against unauthorized access from other devices on the same LAN.
 
 ---
