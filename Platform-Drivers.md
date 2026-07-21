@@ -1,5 +1,3 @@
-# Platform Drivers
-
 The platform driver layer provides a unified interface for injecting keyboard, mouse, scroll, and touch input across different operating systems. Although each platform exposes different native APIs, Rein interacts with them through a common `PlatformInjector` interface, allowing the rest of the application to remain platform independent.
 
 At startup, Rein detects the current operating system using `os.platform()` and loads the appropriate injector implementation.
