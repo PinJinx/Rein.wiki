@@ -1,6 +1,6 @@
 # Architecture Overview
 
-Rein is built on a **layered, peer-to-peer architecture** designed around a single principle: *all high-frequency data flows directly between the phone and the desktop,the server is only a signaling broker*.
+Rein follows a layered peer-to-peer architecture where high-frequency data is exchanged directly between the client and host, with the server serving purely as a signaling broker.
 
 ---
 
@@ -102,29 +102,31 @@ flowchart TD
 
 ## Key Architectural Decisions
 
-### 1. Two Separate WebRTC Peer Connections
+### 1. WebRTC Peer Connections
 
-Rein intentionally uses **two distinct `RTCPeerConnection` objects** per session:
+Rein uses **two distinct `RTCPeerConnection` objects** per session:
 
 | Connection | Purpose | Channels |
 |---|---|---|
-| `videoPc` | Receives the GStreamer screen capture | 1× `recvonly` video transceiver |
+| `videoPc` | Receives the GStreamer screen capture | `recvonly` video transceiver |
 | `inputPc` | Carries input events from phone to desktop | 2× DataChannels (ordered + unordered) |
 
-This split avoids the overhead of DTLS/ICE for DataChannels on the same connection that also carries a heavy video track, and enables the input path to connect **before the video pipeline is ready**.
+This split avoids the overhead of DTLS/ICE for DataChannels on the same connection that also carries a heavy video track.
 
-### 2. Dual DataChannel Design
+### 2. Dual Input DataChannels
 
-| Channel | Config | Used For |
-|---|---|---|
-| `input-unordered` | `ordered: false, maxRetransmits: 0` | `move`, `scroll`, `zoom`, `touch` |
-| `input-ordered` | `ordered: true` | `key`, `text`, `combo`, `copy`, `paste` |
+| Channel | Used For |
+|---|---|
+| `input-unordered`  | `mouse movement`, `scroll`, `zoom`, `touch` |
+| `input-ordered` | `keypresses`, `text`, `key combos`, `copy`, `paste` |
 
-Mouse movement is UDP-like — stale frames are useless. Keyboard events must be reliable. The `ConnectionProvider` context automatically routes each event type to the correct channel, with fallback to the other if one is unavailable.
+Different types of input have different reliability requirements. Mouse movement is sent over **UDP**, where dropping an occasional packet is acceptable because only the latest cursor position matters. Keyboard events, on the other hand, are sent over a **reliable channel** to ensure every key press and release is delivered correctly.
 
-### 3. SSE as a Lightweight Signaling Bus
+The `ConnectionProvider` automatically routes each event to the appropriate channel and seamlessly falls back to the other channel if one is temporarily unavailable.
 
-Rather than using a dedicated WebSocket server, the signaling channel is implemented as a **Server-Sent Events (SSE)** stream over the same Vite/Nitro HTTP server. Events pushed through `pushEvent()` carry:
+### 3. Server-Sent Events (SSE)
+
+The signaling channel is implemented as a **Server-Sent Events (SSE)** stream over Vite/Nitro HTTP server. Events pushed through `pushEvent()` carry:
 
 - `offer` — GStreamer SDP offer (video)
 - `answer` — browser SDP answer (video)
@@ -134,17 +136,12 @@ Rather than using a dedicated WebSocket server, the signaling channel is impleme
 - `stream-error` — pipeline failure notifications
 - `session-closed` — session teardown
 
-### 4. WHIP for GStreamer → Browser Signaling
+### 4. WHIP for GStreamer
+For screen sharing, Rein uses GStreamer with the WHIP (WebRTC-HTTP Ingestion Protocol) standard. GStreamer's whipclientsink creates a WebRTC connection by sending an SDP offer to the /api/webrtc/whip endpoint. The server exchanges the necessary signaling messages with the browser and returns the SDP answer, allowing the peer connection to be established. This handles the server-side portion of the screen-sharing pipeline.
 
-GStreamer does not speak the WebRTC browser signaling protocol natively. Rein uses the **WHIP (WebRTC-HTTP Ingestion Protocol)** standard: GStreamer's `whipclientsink` element POSTs its SDP offer to `/api/webrtc/whip`, and the server polls for the browser's answer, then sends it back. This is the "server-side" half of the video peer connection.
+### 5. No External Servers
 
-### 5. No External STUN/TURN Servers
-
-All communication is **LAN-only** — no ICE servers are configured. This is intentional: Rein is a local-first tool and makes a strong privacy guarantee that no data ever leaves your network.
-
-### 6. Input Throttling at 8ms
-
-The `InputHandler` applies a per-type throttle (default 8ms ≈ 125 Hz) on `move` and `scroll` events. Pending events are coalesced rather than dropped — the last event in a burst is always dispatched. Combined with `delayedSackTime: 0` on the SCTP layer, this achieves sub-frame input latency without flooding the DataChannel.
+All communication is **LAN-only** ie, no ICE servers are configured. This is intentional: Rein is a local-first tool and makes a strong privacy guarantee that no data ever leaves your network.
 
 ---
 
