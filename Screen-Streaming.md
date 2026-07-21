@@ -145,7 +145,8 @@ Its responsibilities include:
 - Detecting failures
 - Stopping the pipeline when the session ends
 
-If the normal capture pipeline cannot start-for example, because screen capture permissions are missing—it automatically falls back to a simple test pattern. This allows the WebRTC connection to be established even when desktop capture is unavailable, making debugging significantly easier.
+If the normal capture pipeline cannot start-for example, because screen capture permissions are missing, 
+it automatically falls back to a simple test pattern. This allows the WebRTC connection to be established even when desktop capture is unavailable, making debugging significantly easier.
 
 ---
 
