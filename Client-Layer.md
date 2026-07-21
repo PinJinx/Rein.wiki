@@ -1,5 +1,3 @@
-# Client Layer
-
 The Rein client is a **React 19 SPA** built with TanStack Start (TanStack Router + SSR). It runs in the phone's browser and provides the touchpad interface, keyboard integration, screen mirror, and settings UI.
 
 ---
