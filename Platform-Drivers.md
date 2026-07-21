@@ -1,195 +1,302 @@
-Rein uses a platform abstraction layer to inject keyboard, mouse, scroll, and touch input on each supported operating system.
+# Platform Drivers
 
-Instead of implementing input handling separately throughout the application, every platform exposes the same `PlatformInjector` interface. At runtime, Rein detects the operating system and loads the appropriate implementation automatically.
+The platform driver layer provides a unified interface for injecting keyboard, mouse, scroll, and touch input across different operating systems. Although each platform exposes different native APIs, Rein interacts with them through a common `PlatformInjector` interface, allowing the rest of the application to remain platform independent.
 
----
-
-# Supported Platforms
-
-| Platform | Native API |
-|----------|------------|
-| Linux | uinput |
-| macOS | CoreGraphics (`CGEvent`) |
-| Windows | SendInput & Synthetic Pointer API |
-
-Although each operating system uses different native APIs, the rest of Rein interacts with them through a common interface.
+At startup, Rein detects the current operating system using `os.platform()` and loads the appropriate injector implementation.
 
 ---
 
-# Linux
+# Platform Overview
 
-On Linux, Rein creates virtual input devices using the **uinput** kernel subsystem.
+| Platform | Native API | Virtual Device |
+|----------|------------|----------------|
+| Linux | uinput kernel subsystem | `/dev/uinput` |
+| macOS | CoreGraphics (`CGEvent`) | System Event Tap |
+| Windows | `SendInput` + Synthetic Pointer API | Win32 Input Queue |
 
-Three virtual devices are created:
+---
 
-- Virtual Mouse
-- Virtual Keyboard
-- Virtual Touch Device
+# Linux Driver
 
-These devices behave like real hardware, allowing the operating system to process injected input exactly as if it came from a physical mouse, keyboard, or touchscreen.
+The Linux implementation uses the **uinput** kernel subsystem to create virtual input devices. Because these devices are recognized by the kernel as real hardware, applications receive injected events exactly as they would from a physical keyboard, mouse, or touchscreen.
 
-### Mouse
+## Virtual Devices
 
-Mouse movement is generated using relative motion events.
+Three independent virtual devices are created.
 
-Supported actions include:
+```text
+/dev/uinput
+    ├── Virtual Mouse
+    ├── Virtual Keyboard
+    └── Virtual Touch Device
+```
+
+Each device maintains its own file descriptor and exposes only the capabilities required for its specific purpose.
+
+| Device | Event Types |
+|---------|-------------|
+| Virtual Mouse | Relative movement, mouse buttons, wheel scrolling |
+| Virtual Keyboard | Keyboard key events |
+| Virtual Touch Device | Multi-touch absolute coordinates |
+
+---
+
+## Device Initialization
+
+Creating a virtual device follows the standard Linux uinput workflow:
+
+1. Open `/dev/uinput`.
+2. Enable supported event types using `ioctl`.
+3. Configure device metadata (name, vendor, product ID).
+4. Register the device with `UI_DEV_CREATE`.
+
+Rein performs this process automatically during startup.
+
+Native communication with the Linux kernel is implemented using **Koffi**, allowing Rein to call the required C APIs directly without writing native Node.js addons.
+
+---
+
+## Mouse Input
+
+Mouse movement is injected using Linux relative input events (`EV_REL`).
+
+Each movement generates:
+
+- `REL_X`
+- `REL_Y`
+- `SYN_REPORT`
+
+The final synchronization event commits all movement as a single input frame.
+
+### Supported Operations
 
 - Cursor movement
-- Left, middle, and right clicks
-- Drag operations
+- Left, middle, and right click
+- Dragging
 - Vertical scrolling
 - Horizontal scrolling
 
-### Keyboard
+---
 
-Keyboard events are injected using Linux input key codes.
+## Scroll Injection
 
-Rein supports:
+Scrolling is performed using Linux wheel events.
 
-- Standard keys
-- Modifier keys
-- Function keys
-- Navigation keys
-- Media keys
+| Event | Purpose |
+|--------|---------|
+| `REL_WHEEL` | Vertical scrolling |
+| `REL_HWHEEL` | Horizontal scrolling |
 
-### Touch
+A configurable scaling factor is applied before injection to produce smoother scrolling across desktop environments.
 
-Touch input uses the Linux Multi-Touch (MT Protocol B) interface.
+---
 
-This allows Rein to support:
+## Multi-Touch
+
+Touch input uses **Linux Multi-Touch Protocol B**, the modern slot-based touch protocol used throughout the Linux kernel.
+
+Each active finger is assigned its own slot containing:
+
+- Tracking ID
+- X position
+- Y position
+- Touch size
+- Pressure
+
+This enables:
 
 - Single-touch input
 - Multi-touch gestures
-- Multiple simultaneous touch points
+- Up to 10 simultaneous touch points
 
 ---
 
-# Linux Permissions
+## Permissions
 
-Access to `/dev/uinput` requires appropriate system permissions.
+Because uinput is a kernel device, appropriate permissions are required before Rein can create virtual devices.
 
-Users must have permission to access the uinput device, either by belonging to the appropriate group or by configuring udev rules.
+Typical setup involves:
 
-Without these permissions, Rein cannot create virtual input devices.
+- Creating a `uinput` group
+- Adding the current user to the group
+- Installing a udev rule for `/dev/uinput`
 
----
-
-# macOS
-
-On macOS, Rein injects input using the **CoreGraphics** framework.
-
-CoreGraphics allows applications to generate the same mouse and keyboard events produced by physical devices.
-
-### Mouse
-
-The macOS driver supports:
-
-- Cursor movement
-- Mouse buttons
-- Drag operations
-- Scrolling
-
-### Keyboard
-
-Keyboard input supports both:
-
-- Standard key presses
-- Unicode text input
-
-This allows Rein to type characters directly, including those that do not have dedicated physical keys.
-
-### Touch and Gestures
-
-Since macOS does not expose a public API for virtual touch devices, Rein translates supported gestures into native scrolling and gesture events where possible.
+Without these permissions, Linux prevents virtual device creation.
 
 ---
 
-# macOS Permissions
+# macOS Driver
 
-macOS requires Accessibility permission before applications can generate input events.
+The macOS implementation uses **CoreGraphics** to generate native system input events.
 
-This permission can be granted from:
-
-**System Settings → Privacy & Security → Accessibility**
-
-Without it, the operating system blocks injected input.
+Input is injected through `CGEvent`, allowing Rein to interact with the operating system exactly like physical input devices.
 
 ---
 
-# Windows
+## Mouse Input
 
-On Windows, Rein uses two native APIs.
+Mouse events are generated using `CGEventCreateMouseEvent()` and dispatched through the system event tap.
 
-- **SendInput** for keyboard and mouse events.
-- **Synthetic Pointer API** for touch input.
-
-### Mouse
-
-The Windows driver supports:
+Supported features include:
 
 - Relative cursor movement
 - Mouse buttons
 - Dragging
-- Scrolling
+- Scroll events
 
-### Keyboard
+Mouse movement is calculated from the current cursor position before being posted to the operating system.
 
-Keyboard injection supports:
+---
 
-- Scan-code based key events
-- Unicode text input
+## Keyboard Input
 
-This enables both normal keyboard shortcuts and direct text entry.
+Keyboard events support two different modes.
 
-### Touch
+| Mode | Purpose |
+|------|---------|
+| Virtual key codes | Standard keyboard shortcuts and named keys |
+| Unicode injection | Arbitrary text input |
 
-Multi-touch is implemented using the Windows Synthetic Pointer API.
+Named keys are translated using the platform key map, while Unicode characters are injected directly using `CGEventKeyboardSetUnicodeString()`.
 
-Supported features include:
+---
 
-- Multiple simultaneous touch points
-- Pressure information
-- Finger tracking
-- Absolute screen coordinates
+## Touch & Gestures
+
+macOS does not expose a public API for virtual touch devices.
+
+Instead, Rein maps supported gestures onto available CoreGraphics events.
+
+Current support includes:
+
+- Pixel scrolling
+- Gesture phases
+- Basic trackpad-style interactions
+
+---
+
+## Permissions
+
+CoreGraphics requires Accessibility permission before an application may generate system input.
+
+Users must enable Rein (or the terminal running Rein) under:
+
+> **System Settings → Privacy & Security → Accessibility**
+
+Without this permission, macOS silently blocks injected events.
+
+---
+
+# Windows Driver
+
+The Windows implementation combines two native APIs.
+
+| API | Purpose |
+|-----|---------|
+| `SendInput` | Keyboard and mouse input |
+| Synthetic Pointer API | Multi-touch injection |
+
+Together they provide complete support for desktop control.
+
+---
+
+## Mouse Input
+
+Mouse movement is injected through the Win32 `SendInput` API using relative movement events.
+
+Supported operations include:
+
+- Cursor movement
+- Mouse buttons
+- Dragging
+- Vertical scrolling
+- Horizontal scrolling
+
+---
+
+## Keyboard Input
+
+Windows supports two forms of keyboard injection.
+
+| Method | Used For |
+|---------|----------|
+| Scan codes | Physical keyboard keys |
+| Unicode | Direct text input |
+
+Unicode injection allows Rein to type characters even when no physical key exists for that symbol.
+
+---
+
+## Multi-Touch
+
+Touch events are generated through the **Synthetic Pointer API**.
+
+Each touch point stores:
+
+- Pointer ID
+- Absolute screen position
+- Pressure
+- Orientation
+- Touch state
+
+This allows Windows to receive injected touch events exactly like those produced by a physical touchscreen.
 
 ---
 
 # Key Mapping
 
-The browser sends platform-independent key names such as:
+The browser sends platform-independent key names.
+
+Examples include:
 
 ```text
 enter
-shift
-control
 escape
+tab
+control
+shift
 arrowup
 f5
 ```
 
-Each driver translates these logical names into the native key codes required by its operating system.
+Each platform driver translates these logical names into its own native key codes.
 
-This keeps the browser independent of platform-specific keyboard layouts and APIs.
+## Supported Keys
+
+| Category | Keys |
+|----------|------|
+| Modifiers | `control`, `shift`, `alt`, `meta` |
+| Navigation | `arrowup`, `arrowdown`, `arrowleft`, `arrowright`, `home`, `end`, `pageup`, `pagedown` |
+| Editing | `enter`, `backspace`, `delete`, `tab`, `escape`, `insert` |
+| Function | `f1` – `f12` |
+| Media | `volumeup`, `volumedown`, `mute` |
+| Lock Keys | `capslock`, `numlock`, `scrolllock` |
+
+Using logical key names keeps the browser completely independent of platform-specific keyboard APIs.
 
 ---
 
 # Scroll Direction
 
-Rein supports configurable scroll direction.
+The platform drivers apply the user's configured scroll direction before injecting wheel events.
 
-Depending on the user's preference, scrolling can behave like:
+| Setting | Behaviour |
+|---------|-----------|
+| `false` (default) | Natural scrolling |
+| `true` | Traditional scrolling |
 
-- Traditional scrolling
-- Inverted scrolling
-
-The selected mode is applied by the platform driver before scroll events are injected.
+This behavior is implemented at the driver level, ensuring consistent scrolling across all supported platforms.
 
 ---
 
-# Unsupported Platforms
+# Stub Driver
 
-If Rein is started on an unsupported operating system, it falls back to a stub implementation.
-Instead of attempting to inject input, the stub logs warnings and reports that input injection is unavailable.
-This allows the rest of the application to continue running while clearly indicating that the current platform is not supported.
+If Rein is started on an unsupported platform, or if the native injector cannot be initialized, a stub implementation is loaded instead.
 
-````
+Rather than attempting to inject input, the stub:
+
+- Logs a warning for each unsupported operation
+- Reports an `unsupported-platform` error back to the application
+- Allows the remainder of Rein to continue functioning normally
+
+This provides a graceful fallback while making the cause of the issue clear to both users and developers.
