@@ -1,6 +1,6 @@
 # Architecture Overview
 
-Rein is built on a **layered, peer-to-peer architecture** designed around a single principle: *all high-frequency data flows directly between the phone and the desktop — the server is only a signaling broker*.
+Rein is built on a **layered, peer-to-peer architecture** designed around a single principle: *all high-frequency data flows directly between the phone and the desktop,the server is only a signaling broker*.
 
 ---
 
@@ -140,7 +140,7 @@ GStreamer does not speak the WebRTC browser signaling protocol natively. Rein us
 
 ### 5. No External STUN/TURN Servers
 
-All communication is **LAN-only** — no ICE servers are configured (`iceServers: []`). This is intentional: Rein is a local-first tool and makes a strong privacy guarantee that no data ever leaves your network.
+All communication is **LAN-only** — no ICE servers are configured. This is intentional: Rein is a local-first tool and makes a strong privacy guarantee that no data ever leaves your network.
 
 ### 6. Input Throttling at 8ms
 
