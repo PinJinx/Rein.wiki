@@ -1,6 +1,6 @@
 # Welcome to Rein
 
-Rein is an open-source, cross-platform remote input system built on top of **WebRTC**. It allows any phone, tablet, or browser-equipped device on your local network to act as a trackpad, keyboard, clipboard relay, and even a live screen mirror for your desktop — all with **sub-8ms input latency** and **zero cloud dependency**.
+Rein is an open-source, cross-platform remote input system. It allows any phone, tablet, or browser-equipped device on your local network to act as a trackpad, keyboard, clipboard relay, and even a live screen mirror for your desktop — all with **low latency** and **zero cloud dependency**.
 
 The project is a **GSOC 2026 project** under [AOSSIE](https://aossie.gitlab.io/).
 
