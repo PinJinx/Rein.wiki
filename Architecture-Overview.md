@@ -94,7 +94,7 @@ flowchart TD
 
 ## Key Architectural Decisions
 
-### 1. Werift Node WebRTC Engine
+### 1. WebRTC Architecture
 
 Rein uses **`werift`** (a pure TypeScript implementation of WebRTC for Node.js) on the server. Each viewer session uses a single `RTCPeerConnection` instance containing:
 
