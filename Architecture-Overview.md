@@ -121,11 +121,11 @@ The `ConnectionProvider` automatically routes each event to the appropriate chan
 
 Signaling is conducted over a persistent **WebSocket connection** (`/ws?token=<token>`). Message types include:
 
-- `offer` — Server-generated SDP offer (contains H.264 video track and input channels)
-- `answer` — Browser-generated SDP answer
-- `ice` — ICE candidates exchanged between browser and server
-- `ping` / `pong` — Heartbeat messages to maintain WebSocket connectivity
-- `error` — Host error reporting to viewer client
+- `offer` Server-generated SDP offer (contains H.264 video track and input channels)
+- `answer` Browser-generated SDP answer
+- `ice` ICE candidates exchanged between browser and server
+- `ping` / `pong` Heartbeat messages to maintain WebSocket connectivity
+- `error` Host error reporting to viewer client
 
 ### 4. GStreamer Local UDP Relay
 
