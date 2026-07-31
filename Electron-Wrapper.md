@@ -9,10 +9,10 @@ Electron primarily acts as a lightweight wrapper around the existing web applica
 The Electron main process (`electron/main.cjs`) is responsible for:
 
 1. Loading the server configuration.
-2. Enforcing a single running instance.
-3. Starting the bundled Nitro server.
-4. Waiting for the server to become available.
-5. Opening the Electron window.
+2. Enforcing a single running instance (`requestSingleInstanceLock`).
+3. Starting the bundled Nitro server child process.
+4. Waiting for the HTTP server to become available.
+5. Opening the Electron window (`BrowserWindow`).
 6. Shutting down the server when the application exits.
 
 The startup sequence is:
@@ -21,22 +21,25 @@ The startup sequence is:
 Launch Electron
        │
        ▼
-Load Configuration
+Load Configuration (src/server-config.json)
        │
        ▼
 Acquire Single Instance Lock
        │
        ▼
-Start Nitro Server
+Start Nitro Server Child Process
        │
        ▼
-Wait for Server
+Wait for Server (Poll HTTP)
        │
        ▼
-Create BrowserWindow
+Create BrowserWindow (show: false)
        │
        ▼
 Load http://localhost:<port>
+       │
+       ▼
+Show Window on ready-to-show
 ```
 
 ---
@@ -60,12 +63,12 @@ If the configuration file is unavailable or missing fields, Electron automatical
 
 Rein allows only one desktop instance to run at a time.
 
-Electron uses its built-in **Single Instance Lock** to prevent multiple copies of the application from starting simultaneously. If another instance is launched while one is already running, the new process exits immediately.
+Electron uses its built-in **Single Instance Lock** (`app.requestSingleInstanceLock()`) to prevent multiple copies of the application from starting simultaneously. If another instance is launched while one is already running, the new process exits immediately and focuses the existing window.
 
 This avoids conflicts such as:
 
 - multiple bundled servers attempting to use the same port,
-- duplicated screen capture sessions,
+- duplicated GStreamer screen capture pipelines,
 - multiple tray or application windows,
 - inconsistent configuration state.
 
@@ -75,7 +78,7 @@ This avoids conflicts such as:
 
 Unlike development mode, the desktop application does not rely on a Vite development server.
 
-Instead, Electron launches the bundled Nitro production server that is generated during the build process.
+Instead, Electron launches the bundled Nitro production server that is generated during the build process:
 
 ```text
 Electron
@@ -90,7 +93,7 @@ Nitro HTTP Server
 localhost:<port>
 ```
 
-The server process is started as a child process with the configured host and port passed through environment variables.
+The server process is started as a child process with the configured host and port passed through environment variables (`HOST`, `PORT`).
 
 Before opening the application window, Electron repeatedly checks whether the HTTP server is responding. Once the server becomes available, the frontend is loaded.
 
@@ -108,7 +111,7 @@ The window:
 - provides native window management,
 - and behaves like a standard desktop application while still rendering the React interface.
 
-To improve startup appearance, the window is initially hidden and is only displayed after the `ready-to-show` event.
+To improve startup appearance, the window is initially hidden (`show: false`) and is only displayed after the `ready-to-show` event.
 
 ```text
 Create Window
@@ -129,12 +132,12 @@ This avoids the white flash that would otherwise appear while the page is loadin
 
 ## Application Shutdown
 
-Electron manages the lifecycle of both the application window and the bundled server.
+Electron manages the lifecycle of both the application window and the bundled server child process.
 
 When the application exits:
 
 1. The BrowserWindow closes.
-2. The Nitro child process is terminated.
+2. The Nitro child process is terminated cleanly (`serverProcess.kill()`).
 3. Electron shuts down.
 
 On macOS, Electron follows the standard platform convention of keeping the application running after all windows have been closed. The user must explicitly quit the application to terminate the server.
@@ -149,10 +152,10 @@ During packaging:
 
 - the production Nitro build (`.output`) is bundled with the application,
 - Electron resources are included,
-- native dependencies are unpacked from the ASAR archive,
+- native binary modules (such as **Koffi** for C FFI bindings) are unpacked from the ASAR archive (`asarUnpack`),
 - platform-specific installers are generated.
 
-Native modules such as **Koffi** and **node-datachannel** require direct filesystem access and therefore cannot execute from inside an ASAR archive. Rein uses `asarUnpack` so these modules remain accessible after installation.
+Native modules require direct filesystem access and therefore cannot execute from inside an ASAR archive. Rein uses `asarUnpack` so these modules remain accessible after installation.
 
 Supported build targets are:
 
@@ -166,7 +169,7 @@ Supported build targets are:
 
 ## Build Process
 
-Building the desktop application consists of two stages.
+Building the desktop application consists of two stages:
 
 ### 1. Build the application
 
@@ -193,7 +196,7 @@ Rein supports both a browser-based workflow and a packaged desktop application.
 | Feature | Browser (`npm run dev`) | Electron |
 |---|---|---|
 | Server | Vite development server | Bundled Nitro server |
-| Frontend | Browser | Embedded BrowserWindow |
+| Frontend | Web Browser | Embedded BrowserWindow |
 | Hot Module Reloading | ✅ | ❌ |
 | Native desktop window | ❌ | ✅ |
 | Automatic server startup | ❌ | ✅ |
@@ -205,7 +208,7 @@ The browser version is intended for development, while the Electron build provid
 
 ## Electron Development
 
-Electron development mode allows the desktop application to run against the Vite development server instead of the production build.
+Electron development mode allows the desktop application to run against the Vite development server instead of the production build:
 
 ```bash
 npm run electron-dev
@@ -213,7 +216,7 @@ npm run electron-dev
 
 This command launches two processes concurrently:
 
-1. Starts the Vite development server.
+1. Starts the Vite development server (`vite dev --host`).
 2. Waits for the server to become available before launching Electron.
 
 ```text

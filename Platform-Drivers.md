@@ -1,26 +1,26 @@
 The platform driver layer provides a unified interface for injecting keyboard, mouse, scroll, and touch input across different operating systems. Although each platform exposes different native APIs, Rein interacts with them through a common `PlatformInjector` interface, allowing the rest of the application to remain platform independent.
 
-At startup, Rein detects the current operating system using `os.platform()` and loads the appropriate injector implementation.
+At startup, Rein detects the current operating system using `os.platform()` and loads the appropriate injector implementation from `src/server/drivers/`.
 
 ---
 
 # Platform Overview
 
-| Platform | Native API | Virtual Device |
-|----------|------------|----------------|
-| Linux | uinput kernel subsystem | `/dev/uinput` |
-| macOS | CoreGraphics (`CGEvent`) | System Event Tap |
-| Windows | `SendInput` + Synthetic Pointer API | Win32 Input Queue |
+| Platform | Native API | Injection Mechanism | Virtual Device / Target |
+|----------|------------|---------------------|------------------------|
+| Linux | `uinput` kernel subsystem | Koffi C FFI | `/dev/uinput` |
+| macOS | CoreGraphics | `CGEvent` | System Event Tap |
+| Windows | Win32 `SendInput` + Synthetic Pointer API | Win32 C FFI | Win32 Input Queue |
 
 ---
 
-# Linux Driver
+# Linux Driver (`src/server/drivers/linux/`)
 
-The Linux implementation uses the **uinput** kernel subsystem to create virtual input devices. Because these devices are recognized by the kernel as real hardware, applications receive injected events exactly as they would from a physical keyboard, mouse, or touchscreen.
+The Linux implementation uses the **uinput** kernel subsystem to create virtual input devices. Native communication with the Linux kernel is implemented using **Koffi**, allowing Rein to call required C system APIs (`open`, `ioctl`, `write`, `close`) directly without compiling native C++ Node.js add-ons.
 
 ## Virtual Devices
 
-Three independent virtual devices are created.
+Three independent virtual devices are created:
 
 ```text
 /dev/uinput
@@ -41,16 +41,14 @@ Each device maintains its own file descriptor and exposes only the capabilities 
 
 ## Device Initialization
 
-Creating a virtual device follows the standard Linux uinput workflow:
+Creating a virtual device follows the standard Linux uinput workflow via Koffi:
 
-1. Open `/dev/uinput`.
+1. Open `/dev/uinput` using Koffi FFI bindings.
 2. Enable supported event types using `ioctl`.
 3. Configure device metadata (name, vendor, product ID).
 4. Register the device with `UI_DEV_CREATE`.
 
 Rein performs this process automatically during startup.
-
-Native communication with the Linux kernel is implemented using **Koffi**, allowing Rein to call the required C APIs directly without writing native Node.js addons.
 
 ---
 
@@ -111,19 +109,21 @@ This enables:
 
 ## Permissions
 
-Because uinput is a kernel device, appropriate permissions are required before Rein can create virtual devices.
+Because uinput is a kernel device, appropriate permissions are required before Rein can create virtual devices:
 
-Typical setup involves:
-
-- Creating a `uinput` group
-- Adding the current user to the group
-- Installing a udev rule for `/dev/uinput`
+```bash
+sudo groupadd -f uinput
+sudo usermod -aG uinput $USER
+sudo tee /etc/udev/rules.d/99-rein.rules <<EOF
+KERNEL=="uinput", MODE="0660", GROUP="uinput"
+EOF
+```
 
 Without these permissions, Linux prevents virtual device creation.
 
 ---
 
-# macOS Driver
+# macOS Driver (`src/server/drivers/mac/`)
 
 The macOS implementation uses **CoreGraphics** to generate native system input events.
 
@@ -148,53 +148,47 @@ Mouse movement is calculated from the current cursor position before being poste
 
 ## Keyboard Input
 
-Keyboard events support two different modes.
+Keyboard events support two different modes:
 
 | Mode | Purpose |
 |------|---------|
 | Virtual key codes | Standard keyboard shortcuts and named keys |
 | Unicode injection | Arbitrary text input |
 
-Named keys are translated using the platform key map, while Unicode characters are injected directly using `CGEventKeyboardSetUnicodeString()`.
+Named keys are translated using the platform key map (`src/server/drivers/keyMap.ts`), while Unicode characters are injected directly using `CGEventKeyboardSetUnicodeString()`.
 
 ---
 
 ## Touch & Gestures
 
-macOS does not expose a public API for virtual touch devices.
-
-Instead, Rein maps supported gestures onto available CoreGraphics events.
+macOS maps trackpad gestures onto available CoreGraphics mouse and scroll events.
 
 Current support includes:
 
 - Pixel scrolling
 - Gesture phases
-- Basic trackpad-style interactions
+- Trackpad-style interactions
 
 ---
 
 ## Permissions
 
-CoreGraphics requires Accessibility permission before an application may generate system input.
+CoreGraphics requires Accessibility permission before an application may generate system input:
 
-Users must enable Rein (or the terminal running Rein) under:
-
-> **System Settings → Privacy & Security → Accessibility**
+> **System Settings → Privacy & Security → Accessibility → Add your terminal or app**
 
 Without this permission, macOS silently blocks injected events.
 
 ---
 
-# Windows Driver
+# Windows Driver (`src/server/drivers/windows/`)
 
-The Windows implementation combines two native APIs.
+The Windows implementation combines two native APIs:
 
 | API | Purpose |
 |-----|---------|
 | `SendInput` | Keyboard and mouse input |
 | Synthetic Pointer API | Multi-touch injection |
-
-Together they provide complete support for desktop control.
 
 ---
 
@@ -214,7 +208,7 @@ Supported operations include:
 
 ## Keyboard Input
 
-Windows supports two forms of keyboard injection.
+Windows supports two forms of keyboard injection:
 
 | Method | Used For |
 |---------|----------|
@@ -241,7 +235,7 @@ This allows Windows to receive injected touch events exactly like those produced
 
 ---
 
-# Key Mapping
+# Key Mapping (`src/server/drivers/keyMap.ts`)
 
 The browser sends platform-independent key names.
 
@@ -257,7 +251,7 @@ arrowup
 f5
 ```
 
-Each platform driver translates these logical names into its own native key codes.
+Each platform driver translates these logical names into its own native key codes using `keyMap.ts`.
 
 ## Supported Keys
 
@@ -265,36 +259,28 @@ Each platform driver translates these logical names into its own native key code
 |----------|------|
 | Modifiers | `control`, `shift`, `alt`, `meta` |
 | Navigation | `arrowup`, `arrowdown`, `arrowleft`, `arrowright`, `home`, `end`, `pageup`, `pagedown` |
-| Editing | `enter`, `backspace`, `delete`, `tab`, `escape`, `insert` |
+| Editing | `enter`, `backspace`, `delete`, `tab`, `escape`, `insert`, `space` |
 | Function | `f1` – `f12` |
 | Media | `volumeup`, `volumedown`, `mute` |
 | Lock Keys | `capslock`, `numlock`, `scrolllock` |
-
-Using logical key names keeps the browser completely independent of platform-specific keyboard APIs.
 
 ---
 
 # Scroll Direction
 
-The platform drivers apply the user's configured scroll direction before injecting wheel events.
+The platform drivers apply the user's configured scroll direction (`invertScroll`) before injecting wheel events:
 
 | Setting | Behaviour |
 |---------|-----------|
 | `false` (default) | Natural scrolling |
 | `true` | Traditional scrolling |
 
-This behavior is implemented at the driver level, ensuring consistent scrolling across all supported platforms.
-
 ---
 
 # Stub Driver
 
-If Rein is started on an unsupported platform, or if the native injector cannot be initialized, a stub implementation is loaded instead.
-
-Rather than attempting to inject input, the stub:
+If Rein is started on an unsupported platform or if native injection fails to initialize, a stub implementation is loaded instead:
 
 - Logs a warning for each unsupported operation
 - Reports an `unsupported-platform` error back to the application
-- Allows the remainder of Rein to continue functioning normally
-
-This provides a graceful fallback while making the cause of the issue clear to both users and developers.
+- Allows the rest of Rein to continue functioning normally for web testing

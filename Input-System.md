@@ -1,6 +1,6 @@
 The input system allows a phone or tablet to function as a wireless trackpad and keyboard for the host computer. It converts browser touch gestures into native operating system input events while maintaining low latency and platform-independent behavior.
 
-From a user's perspective, every interaction feels like using a physical trackpad. Internally, Rein recognizes gestures, transports them over WebRTC, validates incoming messages, and injects native input events using the appropriate operating system APIs.
+From a user's perspective, every interaction feels like using a physical trackpad. Internally, Rein recognizes gestures, transports them over WebRTC DataChannels, validates incoming messages, and injects native input events using the appropriate operating system APIs.
 
 ---
 
@@ -18,20 +18,19 @@ useTrackpadGesture
 ConnectionProvider
        │
        ▼
-WebRTC DataChannel
+WebRTC DataChannel (input-unordered / input-ordered)
        │
        ▼
-InputPeerConnection
+WebRTCManager (werift)
        │
        ▼
 InputHandler
        │
        ▼
 Platform Injector
-       │
-       ├── Linux   → /dev/uinput
-       ├── macOS   → CoreGraphics
-       └── Windows → SendInput / Pointer Injection
+       ├── Linux   → /dev/uinput (Koffi C FFI)
+       ├── macOS   → CoreGraphics (CGEvent)
+       └── Windows → SendInput / Synthetic Pointer API
 ```
 
 The complete flow is illustrated below.
@@ -49,16 +48,16 @@ useTrackpadGesture (React Hook)
   └── keyboard input
        │
        ▼
-ConnectionProvider
+ConnectionProvider (Dual DataChannels + ping/pong)
        │
        ▼
 WebRTC DataChannel
        │
        ▼
-InputPeerConnection
+WebRTCManager (werift RTCPeerConnection)
        │
        ▼
-InputHandler
+InputHandler (8ms Throttle + Acceleration)
        │
        ▼
 Platform Injector
@@ -135,7 +134,7 @@ Tap candidate
                ▼
         Hold left button
                ▼
-             Drag
+              Drag
 ```
 
 ---
@@ -144,14 +143,12 @@ Tap candidate
 
 Once a gesture has been recognized, it is serialized into an `InputMessage` and sent over a WebRTC DataChannel.
 
-Rein uses **two separate DataChannels** to balance responsiveness and reliability.
+Rein uses **two separate DataChannels** to balance responsiveness and reliability:
 
-- **Unordered channel** — mouse movement, scrolling, zooming, and touch events.
-- **Ordered channel** — clicks, keyboard events, text input, and shortcuts.
+- **`input-unordered` channel** — mouse movement, scrolling, zooming, and touch events (`maxRetransmits=0`).
+- **`input-ordered` channel** — clicks, keyboard events, text input, key combinations, copy/paste, and ping/pong heartbeats (`ordered=true`).
 
-Continuous movement generates hundreds of updates per second. Retransmitting lost packets would only increase latency because the latest cursor position is always more valuable than an older one.
-
-Keyboard events, on the other hand, must never be lost or reordered.
+Continuous movement generates hundreds of updates per second. Retransmitting lost packets would only increase latency because the latest cursor position is always more valuable than an older one. Keyboard events, on the other hand, must never be lost or reordered.
 
 `ConnectionProvider` automatically routes each message to the appropriate channel and falls back to the other channel if necessary.
 
@@ -165,41 +162,39 @@ const isUnordered =
 
 ---
 
-## Latency Measurement
+## Latency Measurement (Ping/Pong)
 
-To estimate connection latency, Rein periodically exchanges ping and pong messages.
+To estimate connection latency, `ConnectionProvider` periodically exchanges ping and pong messages over the reliable DataChannel:
 
 ```text
-Client
-   │ ping(timestamp)
+Client (ConnectionProvider)
+   │ { type: "ping", timestamp: Date.now() }
    ▼
-Server
-   │ pong(timestamp)
+Server (WebRTCManager)
+   │ { type: "pong", timestamp: timestamp }
    ▼
 Client
 ```
 
-The round-trip time is displayed in the trackpad interface.
+The client measures RTT (`Date.now() - timestamp`) every 2 seconds. RTT telemetry is reported every 10 seconds to `POST /api/debug/report-latency`, allowing the host Debug Dashboard (`/debug`) to display real-time latency charts.
 
 ---
 
 # InputHandler
 
-`InputHandler` is responsible for processing every incoming input message on the host.
+`InputHandler` (`src/server/InputHandler.ts`) is responsible for processing every incoming input message on the host.
 
 Before an event reaches the operating system it passes through three stages:
 
 1. Validation and sanitization
-2. Rate limiting
-3. Platform dispatch
+2. Movement acceleration and rate limiting (8 ms throttle)
+3. Platform driver dispatch
 
 ---
 
 ## Message Validation
 
-Incoming messages are sanitized before processing.
-
-This includes:
+Incoming messages are sanitized before processing:
 
 - truncating excessively long text
 - clamping movement coordinates
@@ -219,37 +214,23 @@ To avoid overwhelming the operating system, Rein applies an **8 ms leading-edge 
 This means:
 
 - the first event is processed immediately,
-- intermediate events are merged,
-- the final event is always delivered.
+- intermediate events are merged into aggregate delta offsets,
+- the final accumulated movement is always delivered.
 
-The result is smooth cursor movement while avoiding unnecessary work.
+The result is smooth 125 Hz cursor movement while avoiding CPU bottlenecking.
 
 ---
 
 ## Pointer Acceleration
 
-Rein applies an acceleration curve similar to a native desktop touchpad.
-
-Small movements remain precise, while larger swipes travel proportionally farther across the screen.
-
-The acceleration curve is controlled by:
-
-- `ACCEL_THRESHOLD`
-- `ACCEL_FACTOR`
-- `ACCEL_EXPONENT`
-- user-configurable sensitivity
+Rein applies an acceleration curve similar to a native desktop touchpad:
 
 ```text
-Small movement
-      │
-      ▼
-Precise cursor movement
-
-Large movement
-      │
-      ▼
-Accelerated cursor movement
+Small movement  ──► Precise cursor movement
+Large movement  ──► Accelerated cursor movement
 ```
+
+The acceleration curve is controlled by `ACCEL_THRESHOLD`, `ACCEL_FACTOR`, `ACCEL_EXPONENT`, and user-configurable sensitivity.
 
 ---
 
@@ -274,64 +255,33 @@ After processing, each message is forwarded to the platform injector.
 
 # Platform Input Injection
 
-The final stage converts processed input into native operating system events.
+The final stage converts processed input into native operating system events:
 
-Each platform has its own injector implementation.
+| Platform | Implementation | Mechanism |
+|----------|----------------|-----------|
+| Linux | `LinuxInputInjector` | `/dev/uinput` virtual devices created via Koffi C FFI |
+| macOS | `MacInputInjector` | CoreGraphics (`CGEvent`) system event injection |
+| Windows | `WindowsInputInjector` | Win32 `SendInput` and Synthetic Pointer API |
 
-| Platform | Implementation |
-|----------|----------------|
-| Linux | `/dev/uinput` virtual input device |
-| macOS | CoreGraphics (`CGEvent`) |
-| Windows | `SendInput` and Synthetic Pointer API |
-
-The correct injector is selected automatically during startup.
-
-```ts
-switch (os.platform()) {
-    linux  → LinuxInputInjector
-    darwin → MacInputInjector
-    win32  → WindowsInputInjector
-}
-```
-
-All injectors implement the same interface, allowing the rest of Rein to remain platform independent.
+The correct injector is loaded automatically during startup based on `os.platform()`.
 
 ---
 
 # Runtime Configuration
 
-The input system can be reconfigured without restarting the application.
-
-The primary configuration options are:
+The input system can be reconfigured without restarting the application. When client devices change settings via `POST /api/config`, `WebRTCManager.updateConfig()` applies settings directly to all active `InputHandler` instances:
 
 | Setting | Purpose |
 |----------|---------|
 | `sensitivity` | Mouse speed multiplier |
 | `invertScroll` | Reverse scroll direction |
-| `acceleration` | Enable pointer acceleration |
-| `screenWidth` | Touch mapping width |
-| `screenHeight` | Touch mapping height |
-
-Configuration updates are applied immediately to the active injector.
+| `inputThrottleMs` | Minimum interval between mouse updates (default 8ms) |
 
 ---
 
 # Modifier Keys
 
-Since touchscreens do not have physical modifier keys, Rein maintains a small state machine that enables shortcuts such as **Ctrl+C**, **Ctrl+Shift+V**, and **Alt+Tab**.
-
-```text
-Release
-    │
-    ▼
-Active
-    │
-    ▼
-Hold
-    │
-    ▼
-Release
-```
+Since touchscreens do not have physical modifier keys, Rein maintains a state machine (`Release` → `Active` → `Hold` → `Release`) enabling shortcuts such as **Ctrl+C**, **Ctrl+Shift+V**, and **Alt+Tab**.
 
 The modifier state is managed inside the trackpad interface and automatically cleared after completing a shortcut.
 
@@ -339,7 +289,7 @@ The modifier state is managed inside the trackpad interface and automatically cl
 
 # Input Message Format
 
-Every event transmitted over the WebRTC connection follows the same structure.
+Every event transmitted over WebRTC DataChannels follows this structure:
 
 ```ts
 interface InputMessage {
@@ -354,6 +304,8 @@ interface InputMessage {
     | "touch"
     | "copy"
     | "paste"
+    | "ping"
+    | "pong"
 
   dx?: number
   dy?: number
@@ -369,6 +321,8 @@ interface InputMessage {
   delta?: number
 
   contacts?: TouchContact[]
+
+  timestamp?: number
 }
 ```
 

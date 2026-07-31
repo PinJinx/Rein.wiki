@@ -1,28 +1,32 @@
-Rein uses a lightweight **HTTP + Server-Sent Events (SSE)** signaling system instead of a dedicated WebSocket server. All signaling traffic flows through the same HTTP server used by the application, so only a single port needs to be exposed. This simplifies deployment and avoids additional firewall configuration.
+Rein uses a **WebSocket signaling protocol** (`/ws`) running on the main HTTP server port. All signaling traffic flows through the same port used by the frontend (default: `3000`), so only a single port needs to be exposed on the local network.
 
-Once signaling is complete, all real-time communication happens directly between the phone and desktop over peer-to-peer WebRTC connections.
+Once signaling is complete, real-time input and video streaming take place over WebRTC peer connections established between the host server (`werift`) and the viewer device.
 
 ---
 
-# Two WebRTC Connections
+# WebRTC Connection Architecture
 
-Each remote-control session establishes two independent WebRTC peer connections.
+Each remote-control session uses a single WebRTC peer connection (`RTCPeerConnection`) per connected viewer.
 
 ```text
-Phone (Viewer)                         Desktop (Host)
-────────────────────────────────────────────────────────
+Phone (Viewer)                         Desktop Host (werift)
+─────────────────────────────────────────────────────────────
+WebSocket (/ws?token=...)  ◀──────▶   WebSocket Signaling Server
 
-Video Connection   ◀──────────────▶   GStreamer (WHIP)
-
-Input Connection   ◀──────────────▶   InputPeerConnection
+H.264 Video Track          ◀───────   GStreamer UDP (127.0.0.1:5004)
+                                      └─► writeRtp(msg)
+Input DataChannels         ◀──────►   InputHandler / OS Drivers
+  ├── input-unordered (move/scroll/zoom/touch)
+  └── input-ordered   (key/text/combo/ping-pong)
 ```
 
-| Connection | Purpose | Transport |
+| Transport Element | Purpose | Delivery Mechanism |
 |------------|---------|-----------|
-| **Video** | Streams the desktop screen to the phone | WebRTC MediaTrack |
-| **Input** | Sends keyboard, mouse, and touch events | WebRTC DataChannels |
+| **Video Track** | Displays desktop screen on client device | H.264 Baseline RTP stream via `MediaStreamTrack` |
+| **Input Unordered** | Mouse movement, scrolling, zoom, multi-touch | Unreliable `RTCDataChannel` (`maxRetransmits=0`) |
+| **Input Ordered** | Keypresses, text input, key combos, ping/pong | Reliable `RTCDataChannel` (`ordered=true`) |
 
-Separating video and input allows each connection to be optimized independently. Video is tuned for continuous media streaming, while input is optimized for low latency.
+Consolidating video and input into a single `RTCPeerConnection` avoids duplicate DTLS handshakes and simplifies session management.
 
 ---
 
@@ -31,171 +35,88 @@ Separating video and input allows each connection to be optimized independently.
 A typical session follows these steps:
 
 ```text
-1. Phone creates a session.
+1. Viewer loads /trackpad?token=<TOKEN> on mobile device.
 
-2. Phone opens an SSE connection to receive signaling events.
+2. useWebRtcStream opens WebSocket to ws://<HOST>:<PORT>/ws?token=<TOKEN>.
 
-3. Phone creates the input WebRTC connection.
+3. Server validates authentication token and instantiates a werift RTCPeerConnection.
 
-4. GStreamer creates the video WebRTC offer using WHIP.
+4. Server creates video MediaStreamTrack and dual DataChannels (input-unordered, input-ordered).
 
-5. Server forwards the offer to the phone through SSE.
+5. Server generates SDP offer and sends { type: "offer", sdp } over WebSocket.
 
-6. Phone generates an SDP answer.
+6. Client receives offer, sets remote description, creates SDP answer, and sends { type: "answer", sdp } over WebSocket.
 
-7. Server returns the answer to GStreamer.
+7. Server sets remote description and both parties exchange ICE candidates ({ type: "ice", candidate }).
 
-8. ICE candidates are exchanged.
+8. ICE negotiation completes and RTCPeerConnection enters "connected" state.
 
-9. Both peer connections become active.
+9. GStreamer RTP packets (UDP 127.0.0.1:5004) are read by WebRTCManager and relayed to videoTrack.writeRtp().
 ```
 
-After negotiation completes:
-
-- Video flows directly from the desktop to the phone.
-- Input events flow directly from the phone to the desktop.
-- The HTTP server is no longer involved in media transport.
-
 ---
 
-# Session State
+# WebSocket Signaling Protocol
 
-Each active session maintains the information required to complete signaling.
+The browser connects to `/ws?token=<token>` using the standard `WebSocket` browser API.
 
-```ts
-interface Session {
-    id
-    state
-    offer
-    answer
-    viewerIce
-    hostIce
-}
+### Server-to-Client Messages
+
+```json
+// SDP Offer
+{ "type": "offer", "sdp": { "type": "offer", "sdp": "v=0\r\n..." } }
+
+// ICE Candidate
+{ "type": "ice", "candidate": { "candidate": "candidate:...", "sdpMid": "0", "sdpMLineIndex": 0 } }
+
+// Error Notification
+{ "type": "error", "errorType": "Host Error", "message": "GStreamer pipeline failed" }
 ```
 
-The server stores:
+### Client-to-Server Messages
 
-- Session identifier
-- Current negotiation state
-- Latest SDP offer
-- Latest SDP answer
-- Buffered ICE candidates
+```json
+// SDP Answer
+{ "type": "answer", "sdp": { "type": "answer", "sdp": "v=0\r\n..." } }
 
-Keeping this information in memory allows clients that reconnect during negotiation to receive any signaling messages they may have missed.
+// ICE Candidate
+{ "type": "ice", "candidate": { "candidate": "candidate:...", "sdpMid": "0", "sdpMLineIndex": 0 } }
 
----
-
-# Session Lifecycle
-
-```text
-Pending
-    ↓
-Offering
-    ↓
-Answered
-    ↓
-Connected
-    ↓
-Closed
+// Heartbeat Ping
+{ "type": "ping" }
 ```
 
-| State | Description |
-|--------|-------------|
-| Pending | Session created |
-| Offering | GStreamer has generated an SDP offer |
-| Answered | Browser has returned an SDP answer |
-| Connected | ICE negotiation has completed |
-| Closed | Session has ended |
+---
+
+# GStreamer UDP Integration
+
+Instead of GStreamer connecting directly to clients via WHIP, Rein uses a local UDP relay:
+
+1. `GstManager` launches `gst-launch-1.0` with `udpsink host=127.0.0.1 port=5004`.
+2. Encoded H.264 RTP packets arrive at `127.0.0.1:5004`.
+3. `WebRTCManager` listens on UDP port 5004 using Node.js `dgram.createSocket("udp4")`.
+4. As packets arrive, `WebRTCManager` invokes `videoTrack.writeRtp(msg)` for every active viewer session.
+
+This approach eliminates complex server-side WHIP negotiation and allows multiple viewers to receive the same screen stream simultaneously without spawning multiple GStreamer pipelines.
 
 ---
 
-# Server-Sent Events
+# Input Connection & DataChannels
 
-The browser maintains a persistent **Server-Sent Events (SSE)** connection throughout signaling.
+Input DataChannels are created by the server during peer connection setup:
 
-Rather than polling for updates, the server immediately pushes events whenever something changes.
+- `input-unordered` — configured with `ordered: false` and `maxRetransmits: 0`.
+- `input-ordered` — configured with `ordered: true`.
 
-When a client first connects, the server replays any previously generated signaling data, including:
-
-- SDP offers
-- SDP answers
-- Buffered ICE candidates
-
-This avoids race conditions where signaling messages are generated before the browser finishes connecting.
-
-To keep the connection alive, the server also sends a keepalive message every 15 seconds.
+When the client receives the `ondatachannel` event, `useWebRtcStream` passes both channels to `ConnectionProvider.registerDataChannel()`. Touch gestures and keyboard inputs are then routed over the appropriate channel according to reliability requirements.
 
 ---
 
-# Signaling Events
+# Reconnection & Freeze Watchdog
 
-| Event | Description |
-|--------|-------------|
-| `offer` | GStreamer's SDP offer |
-| `answer` | Browser's SDP answer |
-| `host-ice` | ICE candidate generated by the desktop |
-| `viewer-ice` | ICE candidate generated by the browser |
-| `input-answer` | SDP answer for the input connection |
-| `input-ice` | ICE candidate for the input connection |
-| `stream-error` | Reports streaming or connection failures |
-| `session-closed` | Indicates that the session has ended |
+If the WebSocket or WebRTC connection fails:
 
----
-
-# WHIP Integration
-
-The video connection is established using **WHIP (WebRTC-HTTP Ingestion Protocol)**.
-
-Instead of implementing a custom signaling protocol for GStreamer, Rein uses GStreamer's built-in `whipclientsink` element.
-
-The handshake works as follows:
-
-1. GStreamer sends its SDP offer to `/api/webrtc/whip`.
-2. The server stores the offer.
-3. The offer is forwarded to the browser over SSE.
-4. The browser creates an SDP answer.
-5. The answer is sent back to the server.
-6. The server returns the answer to GStreamer, completing the negotiation.
-
-Using WHIP allows Rein to integrate with GStreamer using a standard WebRTC signaling protocol rather than a custom implementation.
-
----
-
-# Input WebRTC Connection
-
-The input connection is handled separately from video.
-
-Instead of using the browser's WebRTC implementation on both ends, the desktop uses **node-datachannel**, allowing Rein to receive DataChannel messages directly inside the Node.js process.
-
-Once the browser sends an SDP offer, the server:
-
-1. Creates an `InputPeerConnection`.
-2. Generates an SDP answer.
-3. Sends the answer back over SSE.
-4. Continues exchanging ICE candidates until the connection is established.
-
-This connection carries all keyboard, mouse, touch, and control events.
-
----
-
-# ICE Candidate Exchange
-
-ICE candidates are exchanged over the HTTP signaling API.
-
-Depending on their source, candidates are routed to different peer connections.
-
-- Browser video candidates are forwarded to GStreamer.
-- GStreamer video candidates are forwarded to the browser.
-- Browser input candidates are forwarded to the `InputPeerConnection`.
-
-This routing allows the server to manage two independent WebRTC connections while exposing a single signaling API.
-
----
-
-# Reconnection
-
-If the video connection is interrupted, Rein automatically attempts to reconnect.
-
-The browser retries negotiation using exponential backoff, gradually increasing the delay between attempts while checking that the desktop server is still running.
-
-To detect silent connection failures, the browser periodically monitors WebRTC statistics. If video stops arriving even though the connection appears active, Rein automatically starts a new negotiation without requiring user intervention.
+1. `useWebRtcStream` catches connection state changes (`failed`, `disconnected`) or WebSocket errors.
+2. It closes old socket and peer connection instances cleanly.
+3. It schedules an automatic reconnect using exponential backoff (`2s * 2^attempt`, capped at 30s) up to `MAX_RETRIES` (5 attempts).
+4. **Video Stream Watchdog**: A background timer polls WebRTC statistics (`inbound-rtp` for video) every 2 seconds. If `bytesReceived` fails to increase for 15 seconds while the track is supposedly active, Rein logs a freeze warning and automatically triggers reconnection.

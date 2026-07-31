@@ -139,14 +139,14 @@ For testing, ensure Windows Defender / antivirus doesn't block the GStreamer exe
 ```
 Rein/
 ├── electron/
-│   └── main.cjs              # Electron main process
+│   └── main.cjs              # Electron main process & server process launcher
 ├── public/
-│   └── app_icon/             # App icons
+│   └── app_icon/             # Application icons
 ├── scripts/
-│   └── install-gstreamer.js  # GStreamer postinstall script
+│   └── install-gstreamer.js  # GStreamer postinstall resolution script
 ├── src/
 │   ├── components/
-│   │   └── Trackpad/         # React UI components
+│   │   └── Trackpad/         # React Trackpad UI components
 │   │       ├── Buffer.tsx
 │   │       ├── ControlBar.tsx
 │   │       ├── ErrorComponent.tsx
@@ -154,47 +154,46 @@ Rein/
 │   │       ├── ScreenMirror.tsx
 │   │       └── TouchArea.tsx
 │   ├── contexts/
-│   │   └── ConnectionProvider.tsx  # DataChannel React context
+│   │   ├── ConnectionProvider.tsx  # Dual DataChannel React context & RTT measurement
+│   │   └── DebugContext.tsx         # Client log interception & debug context provider
 │   ├── hooks/
 │   │   ├── useRemoteConnection.ts  # Thin wrapper over ConnectionProvider
-│   │   ├── useTrackpadGesture.ts   # Touch gesture state machine
-│   │   └── useWebRtcStream.ts      # Full WebRTC session lifecycle
+│   │   ├── useTrackpadGesture.ts   # Touch gesture state machine & scroll locking
+│   │   └── useWebRtcStream.ts      # WebSocket signaling, RTCPeerConnection, freeze watchdog
 │   ├── routes/
-│   │   ├── __root.tsx         # Root layout + navigation
+│   │   ├── __root.tsx         # Root layout + navigation bar
+│   │   ├── debug.tsx          # Host telemetry chart, session snapshots, SSE log console
 │   │   ├── index.tsx          # Redirect to /settings
-│   │   ├── settings.tsx       # Settings & QR page
-│   │   └── trackpad.tsx       # Main remote control page
+│   │   ├── settings.tsx       # Settings UI & QR code generator
+│   │   └── trackpad.tsx       # Main remote trackpad control interface
 │   ├── server/
-│   │   ├── api/
-│   │   │   ├── InputPeerConnection.ts  # node-datachannel peer
-│   │   │   ├── apiHandlers.ts          # All REST handler functions
-│   │   │   ├── apiState.ts             # Shared in-memory state
-│   │   │   └── getLocalIp.ts           # LAN IP detection
 │   │   ├── drivers/
-│   │   │   ├── keyMap.ts               # Key name → code mapping
-│   │   │   ├── utils.ts                # Motion acceleration
-│   │   │   ├── linux/                  # uinput driver
-│   │   │   ├── mac/                    # CoreGraphics driver
-│   │   │   └── windows/                # Win32 / Synthetic Pointer driver
+│   │   │   ├── keyMap.ts               # Logical key name → native code mapper
+│   │   │   ├── utils.ts                # Acceleration curve calculations
+│   │   │   ├── linux/                  # /dev/uinput virtual device driver via Koffi FFI
+│   │   │   ├── mac/                    # CoreGraphics CGEvent driver
+│   │   │   └── windows/                # Win32 SendInput & Synthetic Pointer driver
 │   │   ├── gstreamer/
-│   │   │   ├── captureProvider.ts      # Platform capture source factory
-│   │   │   ├── gstManager.ts           # gst-launch-1.0 process manager
-│   │   │   ├── gstPaths.ts             # GStreamer binary path resolution
-│   │   │   ├── hostRunner.ts           # Session pool manager
-│   │   │   └── utils.ts                # D-Bus / PipeWire utilities
-│   │   ├── constants.ts
-│   │   ├── InputHandler.ts             # Throttle + dispatch + sanitize
-│   │   ├── server.ts                   # HTTP router + AsyncLocalStorage
-│   │   ├── tokenStore.ts               # Token CRUD + persistence
-│   │   └── types.ts                    # Shared TypeScript types
+│   │   │   ├── captureProvider.ts      # Platform screen capture source factory
+│   │   │   ├── gstManager.ts           # gst-launch-1.0 process manager (x264enc + udpsink)
+│   │   │   ├── gstPaths.ts             # GStreamer binary & environment path resolver
+│   │   │   └── utils.ts                # Wayland XDG Desktop Portal & D-Bus helpers
+│   │   ├── constants.ts                # Server constants (RTP_HOST, RTP_PORT 5004)
+│   │   ├── InputHandler.ts             # 8ms throttle, gesture sanitization, driver dispatch
+│   │   ├── server.ts                   # HTTP router, API handlers, SseTransport logging
+│   │   ├── tokenStore.ts               # Token CRUD, timing-safe compare, tokens.json persistence
+│   │   ├── types.ts                    # Shared server-side TypeScript interfaces
+│   │   └── webRTC.ts                   # werift WebRTC manager, WebSocket server (/ws), UDP relay
 │   ├── utils/
-│   │   ├── i18n.ts                     # Simple key-value i18n
-│   │   └── logger.ts                   # Winston logger
-│   ├── config.tsx                      # App constants (themes, storage keys)
+│   │   ├── i18n.ts                     # Key-value internationalization helper
+│   │   ├── logger.ts                   # Winston logger instance
+│   │   ├── net.ts                      # UDP socket LAN IP detection helper
+│   │   └── welcome.ts                  # CLI startup welcome banner
+│   ├── config.tsx                      # App UI constants (themes, storage keys)
 │   ├── router.tsx                      # TanStack Router setup
-│   ├── routeTree.gen.ts                # Auto-generated route tree
-│   ├── server-config.json              # Runtime server configuration
-│   ├── styles.css                      # Global Tailwind CSS
+│   ├── routeTree.gen.ts                # Auto-generated TanStack route tree
+│   ├── server-config.json              # Server configuration file
+│   ├── styles.css                      # Global Tailwind CSS styles
 │   ├── tokens.json                     # Persisted auth tokens (gitignored)
 │   └── types.tsx                       # Global TypeScript types
 ├── biome.json                          # Biome linter/formatter config
@@ -202,8 +201,9 @@ Rein/
 ├── postcss.config.js
 ├── shell.nix                           # Nix development environment
 ├── tsconfig.json
-└── vite.config.ts                      # Vite build config + signaling plugin
+└── vite.config.ts                      # Vite build config + signaling middleware plugin
 ```
+
 
 ---
 

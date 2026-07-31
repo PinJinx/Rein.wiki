@@ -58,8 +58,8 @@ All configuration is stored in `src/server-config.json`. This file is read at st
 
 | Setting | Applied Immediately | Requires Restart |
 |---|---|---|
-| `sensitivity` | ✅ (propagated to InputPeerConnection) | ❌ |
-| `invertScroll` | ✅ (propagated to InputPeerConnection) | ❌ |
+| `sensitivity` | ✅ (propagated to `WebRTCManager` → active `InputHandler` instances) | ❌ |
+| `invertScroll` | ✅ (propagated to `WebRTCManager` → active `InputHandler` instances) | ❌ |
 | `frontendPort` | ❌ | ✅ |
 | `host` | ❌ | ✅ |
 | `inputThrottleMs` | ❌ (affects new connections) | ✅ for active |
@@ -69,9 +69,7 @@ All configuration is stored in `src/server-config.json`. This file is read at st
 
 ## Write Behavior
 
-Config changes via `POST /api/config` are **first buffered in memory** (`pendingConfigUpdates`). This prevents Vite from detecting the file change and restarting the dev server (Vite has a file watcher). The buffer is written to disk when the server process exits, or via future explicit flush.
-
-In production (Nitro), there is no Vite watcher, so writes happen immediately.
+Config changes submitted via `POST /api/config` immediately call `WebRTCManager.updateConfig()`, propagating input sensitivity and scroll inversion in real time to all connected client input handlers.
 
 ---
 
@@ -83,7 +81,8 @@ These settings are stored on the **client device** (phone/tablet) only — never
 |---|---|---|---|
 | `rein_sensitivity` | string (float) | `"1.0"` | Mouse sensitivity (mirrors server config) |
 | `rein_invert` | string (bool) | `"false"` | Scroll inversion (mirrors server config) |
-| `rein_theme` | `"dark"` \| `"light"` | `"dark"` | DaisyUI theme |
+| `rein_theme` | `"dark"` \| `"light"` | `"dark"` | Application theme |
 | `rein_auth_token` | string | — | Cached auth token (from QR scan) |
 
 Note: `rein_sensitivity` and `rein_invert` are mirrored to the server on change. The server value is authoritative for active connections; the local value is used as the initial value when loading the settings page.
+

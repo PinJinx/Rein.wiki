@@ -1,6 +1,6 @@
-Rein streams the desktop screen to the phone using **GStreamer** for screen capture and video encoding, and **WebRTC** for low-latency peer-to-peer delivery. GStreamer is responsible for capturing the desktop, processing the video, encoding it into a compressed stream, and publishing it using **WHIP (WebRTC-HTTP Ingestion Protocol)**. The phone receives this stream through a standard WebRTC `RTCPeerConnection`.
+Rein streams the desktop screen to mobile clients using **GStreamer** for screen capture and video encoding, and **WebRTC** (`werift`) for real-time delivery. GStreamer captures the desktop, converts the framerate to 60 FPS, encodes the frames into H.264 video, and transmits RTP packets over a local UDP socket (`127.0.0.1:5004`). Rein's `WebRTCManager` receives these UDP packets and writes them directly into WebRTC video tracks for all connected clients.
 
-The HTTP server participates only in the signaling process (SDP and ICE exchange). Once negotiation is complete, the encoded video flows directly between the desktop and the phone without passing through the server.
+The HTTP server handles WebSocket signaling (`/ws`) and host engine controls (`/api/host/*`). Once negotiation is complete, encoded video is relayed with minimal latency.
 
 ---
 
@@ -12,52 +12,51 @@ Desktop Screen
       ▼
 CaptureProvider
       │
-      ├── Windows  → d3d11screencapturesrc
-      ├── macOS    → avfvideosrc
-      ├── Linux X11 → ximagesrc
+      ├── Windows       → d3d11screencapturesrc
+      ├── macOS         → avfvideosrc
+      ├── Linux X11     → ximagesrc
       └── Linux Wayland → XDG Desktop Portal → PipeWire → pipewiresrc
       │
       ▼
-GStreamer Pipeline
+GStreamer Pipeline (GstManager)
       │
-      ├── queue
-      ├── videoconvert / d3d11convert
-      ├── videoscale
-      ├── videorate (30 FPS)
-      ├── Encoder
-      │      ├── macOS → vtenc_h264
-      │      └── Linux / Windows → vp8enc
-      │
-      ▼
-whipclientsink
+      ├── queue (max-size-buffers=1, leaky=downstream)
+      ├── videoconvert
+      ├── videorate (60 FPS: video/x-raw,framerate=60/1)
+      ├── Encoder: x264enc (tune=zerolatency, speed-preset=ultrafast, key-int-max=30)
+      ├── h264parse (video/x-h264,profile=baseline)
+      ├── rtph264pay (config-interval=-1, pt=96)
+      └── udpsink (host=127.0.0.1, port=5004, sync=false, async=false)
       │
       ▼
-HTTP POST /api/webrtc/whip
+UDP Socket (127.0.0.1:5004)
       │
       ▼
-SSE Signaling
+WebRTCManager (werift)
+      │
+      ├── socket.on("message") → videoTrack.writeRtp(msg)
       │
       ▼
-RTCPeerConnection (recvonly)
+RTCPeerConnection (videoTrack)
       │
       ▼
-Phone Display
+Phone / Client Display (<video> element)
 ```
 
 ---
 
 ## GstManager (`src/server/gstreamer/gstManager.ts`)
 
-`GstManager` manages the lifecycle of a single `gst-launch-1.0` process for each active streaming session. Every client session receives its own isolated GStreamer pipeline, allowing multiple devices to stream independently without interfering with one another.
+`GstManager` manages the lifecycle of a single `gst-launch-1.0` process for the host system. Screen capture is encoded once into an H.264 RTP stream and broadcast to all active WebRTC viewer sessions via `WebRTCManager`.
 
 Its responsibilities include:
 
 - Initializing the platform-specific `CaptureProvider`.
 - Building the complete GStreamer pipeline.
-- Launching the `gst-launch-1.0` process.
-- Monitoring the pipeline for state changes and runtime errors.
-- Falling back to a test pipeline if screen capture cannot be initialized.
-- Cleaning up the process when the session ends.
+- Resolving GStreamer binary paths and environment variables (`GST_PLUGIN_PATH`, `DISPLAY`, `XAUTHORITY`).
+- Launching and monitoring the `gst-launch-1.0` process.
+- Reporting pipeline stdout/stderr events to the logger.
+- Terminating the process gracefully (`SIGTERM` followed by `SIGKILL` timeout) when stopped.
 
 The overall startup flow is:
 
@@ -65,7 +64,10 @@ The overall startup flow is:
 Initialize CaptureProvider
            │
            ▼
-Build Pipeline
+Build Pipeline Arguments
+           │
+           ▼
+Resolve GStreamer Binary Paths
            │
            ▼
 Launch gst-launch-1.0
@@ -75,156 +77,86 @@ Monitor stdout / stderr
            │
      ┌─────┴─────┐
      │           │
- Success      Pipeline Error
+  Success      Spawn Failure
      │           │
-     │           ▼
-     │    Start Test Pattern
-     ▼
-Streaming
+     ▼           ▼
+Streaming   Log Error & Set Status "error"
 ```
 
-Because the capture backend is selected by `CaptureProvider`, the rest of the streaming pipeline remains identical across all supported operating systems.
+Because the capture backend is selected by `CaptureProvider`, the rest of the processing and encoding pipeline remains identical across all supported operating systems.
 
 ---
 
 ## Pipeline Construction
 
-Every platform contributes its own capture source through `CaptureProvider`. After that, `GstManager` appends a common processing pipeline before selecting the appropriate encoder and publishing the stream using WHIP.
-
-The resulting pipeline follows this structure:
+Every platform contributes its own capture source through `CaptureProvider`. After that, `GstManager` appends a common high-performance processing and encoding pipeline:
 
 ```text
 Capture Source
       │
       ▼
 queue
-(max-size-buffers=5,
+(max-size-buffers=1,
  leaky=downstream)
-      │
-      ▼
-videoconvert / d3d11convert
-      │
-      ▼
-videoscale
-      │
-      ▼
-videorate (30 FPS)
-      │
-      ▼
-Platform Encoder
-      │
-      ▼
-whipclientsink
-```
-
-### Processing Stage
-
-Regardless of platform, every stream passes through the same processing stages before encoding.
-
-| Stage | Purpose |
-|-------|---------|
-| `queue` | Buffers a small number of frames and drops stale frames if the encoder falls behind, preventing latency from continuously increasing. |
-| `videoconvert` / `d3d11convert` | Converts frames into a format accepted by the encoder. Windows uses GPU-based conversion (`d3d11convert`) while other platforms use `videoconvert`. |
-| `videoscale` | Normalizes frame dimensions before encoding. |
-| `videorate` | Maintains a stable output framerate of **30 FPS**, regardless of the capture source. |
-
-### Video Encoding
-
-The encoder is selected automatically based on the host operating system.
-
-| Platform | Encoder | Notes |
-|----------|---------|------|
-| macOS | `vtenc_h264` | Uses Apple's VideoToolbox hardware encoder for low CPU usage. |
-| Linux | `vp8enc` | Software VP8 encoder using libvpx. |
-| Windows | `vp8enc` | Software VP8 encoder using libvpx. |
-
-All platforms use the same streaming configuration:
-
-- **Bitrate:** 2.5 Mbps
-- **Frame rate:** 30 FPS
-- **Keyframe interval:** Every 15 frames
-
-On macOS, the pipeline additionally converts frames to the **NV12** color format before hardware encoding, as required by VideoToolbox.
-
-### Publishing with WHIP
-
-Once the video has been encoded, it is handed to `whipclientsink`.
-
-`whipclientsink` implements the **WebRTC-HTTP Ingestion Protocol (WHIP)** and is responsible for:
-
-- creating the WebRTC peer connection,
-- negotiating SDP with Rein's HTTP server,
-- exchanging ICE candidates,
-- and transmitting encrypted RTP packets to the browser.
-
-Rather than interacting with WebRTC APIs directly, GStreamer performs the complete negotiation internally, allowing Rein to treat screen streaming as a standard GStreamer pipeline.
-
----
-
-## Fallback Pipeline
-
-Desktop capture may occasionally fail—for example:
-
-- no display server is available,
-- the user denies Wayland screen-sharing permission,
-- a capture plugin is missing,
-- or GStreamer fails to preroll the pipeline.
-
-Instead of terminating the WebRTC session, `GstManager` automatically replaces the capture source with a generated test pattern.
-
-```text
-videotestsrc
       │
       ▼
 videoconvert
       │
       ▼
-vp8enc
+videorate
+(video/x-raw,framerate=60/1)
       │
       ▼
-whipclientsink
+x264enc
+(tune=zerolatency, speed-preset=ultrafast, key-int-max=30)
+      │
+      ▼
+h264parse
+(video/x-h264,profile=baseline)
+      │
+      ▼
+rtph264pay
+(config-interval=-1, pt=96)
+      │
+      ▼
+udpsink
+(host=127.0.0.1, port=5004, sync=false, async=false)
 ```
 
-This produces a continuously animated test stream while keeping the WebRTC connection alive. The fallback is particularly useful when debugging signaling, validating browser compatibility, or running Rein in headless environments where desktop capture is unavailable.
+### Processing & Encoding Parameters
+
+| Stage | Purpose & Settings |
+|-------|--------------------|
+| `queue` | `max-size-buffers=1, leaky=downstream` — Drops stale frames immediately if processing lags, ensuring zero buffer accumulation. |
+| `videoconvert` | Converts frames into the color format expected by `videorate` and `x264enc`. |
+| `videorate` | Standardizes output framerate to **60 FPS** (`video/x-raw,framerate=60/1`). |
+| `x264enc` | `tune=zerolatency, speed-preset=ultrafast, key-int-max=30, byte-stream=false` — Ultra-low-latency H.264 software encoder with keyframes every 30 frames (0.5s at 60 FPS). |
+| `h264parse` | Formats H.264 stream into `video/x-h264,profile=baseline` for maximum WebRTC browser compatibility. |
+| `rtph264pay` | `config-interval=-1, pt=96` — Wraps H.264 NAL units into RTP packets (Payload Type 96). |
+| `udpsink` | `host=127.0.0.1, port=5004, sync=false, async=false` — Transmits RTP packets over local UDP socket without A/V sync delay. |
 
 ---
 
-## Error Redaction
-
-The GStreamer pipeline includes authentication information when connecting to Rein's WHIP endpoint. To prevent sensitive information from appearing in logs, `GstManager` automatically sanitizes process output before it is written to the console.
-
-Authentication tokens are replaced with a placeholder value:
-
-```text
-auth-token=Bearer_xxxxxxxxx
-        ↓
-auth-token=REDACTED
-```
-
-This allows verbose GStreamer logging to remain useful for debugging without exposing credentials in terminal output or log files.
-
 ## CaptureProvider (`src/server/gstreamer/captureProvider.ts`)
 
-`CaptureProvider` abstracts platform-specific screen capture behind a common interface. While every operating system exposes different APIs for desktop capture, the rest of Rein interacts with a single interface that is responsible for initializing the capture backend, providing the GStreamer source element, and cleaning up any platform-specific resources.
+`CaptureProvider` abstracts platform-specific screen capture behind a unified interface:
 
 ```typescript
-interface CaptureProvider {
+export interface CaptureProvider {
   initialize(onFailure?: (err: Error) => void): Promise<void>
   getGStreamerSource(): Promise<string[]>
   dispose(): Promise<void>
 }
 ```
 
-During startup, Rein detects the host operating system and automatically selects the appropriate implementation.
+During startup, `createCaptureProvider()` detects the operating system using `os.platform()` and selects the appropriate capture backend:
 
-| Platform | Implementation | Capture Backend |
-|----------|----------------|-----------------|
-| Windows | `WindowsCaptureProvider` | DirectX 11 (DXGI) |
-| Linux (X11) | `LinuxX11CaptureProvider` | X11 |
-| Linux (Wayland) | `LinuxWaylandPortalCaptureProvider` | XDG Desktop Portal + PipeWire |
-| macOS | `MacOSCaptureProvider` | AVFoundation |
-
-This abstraction allows the streaming pipeline to remain identical across platforms while isolating platform-specific capture logic within dedicated implementations.
+| Platform | Provider Implementation | GStreamer Source Elements |
+|----------|-------------------------|---------------------------|
+| Windows | `WindowsCaptureProvider` | `d3d11screencapturesrc do-timestamp=true ! queue max-size-buffers=5 leaky=downstream ! d3d11convert ! d3d11download` |
+| Linux (X11) | `LinuxX11CaptureProvider` | `ximagesrc display-name=:0 use-damage=false show-pointer=true` |
+| Linux (Wayland) | `LinuxWaylandPortalCaptureProvider` | `pipewiresrc path=<nodeId> do-timestamp=true` (via D-Bus portal) |
+| macOS | `MacOSCaptureProvider` | `avfvideosrc capture-screen=true capture-screen-cursor=true` |
 
 ---
 
@@ -238,7 +170,7 @@ Windows uses **DirectX 11 Desktop Duplication (DXGI)** through GStreamer's `d3d1
 d3d11screencapturesrc
         │
         ▼
-queue
+queue (max-size-buffers=5, leaky=downstream)
         │
         ▼
 d3d11convert
@@ -247,7 +179,7 @@ d3d11convert
 d3d11download
 ```
 
-Using the Direct3D pipeline keeps the capture process GPU accelerated, minimizing CPU overhead during screen capture. Frames remain on the GPU until they need to be transferred further down the pipeline, making this the most efficient capture backend available on Windows.
+Using Direct3D keeps the capture process GPU-accelerated, minimizing CPU overhead during screen capture.
 
 ---
 
@@ -256,52 +188,45 @@ Using the Direct3D pipeline keeps the capture process GPU accelerated, minimizin
 On traditional X11 desktops, Rein captures the screen using `ximagesrc`.
 
 ```text
-ximagesrc
+ximagesrc (display-name=:0, show-pointer=true)
       │
       ▼
 GStreamer Pipeline
 ```
 
-This backend captures the contents of the X server directly and includes the mouse cursor in the video stream. Since X11 allows applications unrestricted access to the display server, no user permission dialog is required before capture begins.
+This backend captures the X11 root window directly and includes the desktop mouse cursor in the video stream.
 
 ---
 
 ### Linux (Wayland) — `LinuxWaylandPortalCaptureProvider`
 
-Unlike X11, Wayland does not allow applications to capture the screen directly. Instead, Rein integrates with the **XDG Desktop Portal** (`org.freedesktop.portal.ScreenCast`) to request permission from the desktop environment.
+Wayland requires applications to request screen capture permission via the **XDG Desktop Portal** (`org.freedesktop.portal.ScreenCast`).
 
 The capture workflow is:
 
 ```text
-Create Portal Session
+D-Bus Session Setup
         │
         ▼
-Select Display / Window
+Create ScreenCast Session
         │
         ▼
-User Grants Permission
+Select Monitor / Window
         │
         ▼
-Receive PipeWire Node ID
+Obtain PipeWire Node ID
         │
         ▼
-pipewiresrc
-        │
-        ▼
-GStreamer Pipeline
+pipewiresrc path=<nodeId>
 ```
 
-Internally, the portal implementation performs the following sequence:
+Internally, `ImplementDbus` (`src/server/gstreamer/utils.ts`) interacts with D-Bus services using `dbus-next`:
 
-1. Opens a D-Bus connection using `dbus-next`.
-2. Creates a ScreenCast session.
-3. Requests the user to choose a monitor or window.
-4. Starts the portal session.
-5. Receives a PipeWire node ID.
-6. Uses that node as the source for `pipewiresrc`.
-7. Monitors the portal session and reports unexpected closures.
-
-This approach follows Wayland's security model while remaining compatible with modern compositors such as GNOME, KDE Plasma, Hyprland, and Sway.
+1. Connects to the session D-Bus bus.
+2. Calls `org.freedesktop.portal.ScreenCast.CreateSession`.
+3. Calls `SelectSources` and `Start`.
+4. Retrieves the PipeWire node ID and passes it to `pipewiresrc`.
+5. Listens for session closed signals and triggers `onFailure` callback if the portal session terminates.
 
 ---
 
@@ -310,114 +235,56 @@ This approach follows Wayland's security model while remaining compatible with m
 On macOS, Rein uses AVFoundation through GStreamer's `avfvideosrc`.
 
 ```text
-avfvideosrc
+avfvideosrc (capture-screen=true, capture-screen-cursor=true)
       │
       ▼
-VideoToolbox Encoder
+GStreamer Pipeline
 ```
 
-The capture backend supports desktop capture together with the system cursor and integrates directly with the hardware H.264 encoder used later in the pipeline.
-
-Screen recording requires the application (or terminal running Rein) to have **Screen Recording** permission under **System Settings → Privacy & Security**. Without this permission, macOS blocks desktop capture and the pipeline cannot start.
+Screen recording requires **Screen Recording** permission under **System Settings → Privacy & Security → Screen Recording**.
 
 ---
 
-## HostRunner (`src/server/gstreamer/hostRunner.ts`)
+## WebRTC Media Relay (`WebRTCManager`)
 
-`HostRunner` manages the lifecycle of all active streaming sessions. Rather than launching GStreamer globally, Rein creates one `GstManager` instance per client session and tracks them in an internal session pool.
+Once RTP packets arrive at `127.0.0.1:5004`, `WebRTCManager` (`src/server/webRTC.ts`) distributes them to connected viewers:
 
-```text
-Session Created
-       │
-       ▼
-HostRunner
-       │
-       ▼
-Create GstManager
-       │
-       ▼
-Start Pipeline
-       │
-       ▼
-Store in Active Session Map
-       │
-       ▼
-Cleanup on Disconnect
+```ts
+const socket = dgram.createSocket("udp4")
+socket.on("message", (msg) => {
+  for (const client of this.clients.values()) {
+    try {
+      client.videoTrack.writeRtp(msg)
+      client.bytesSent += msg.length
+    } catch {}
+  }
+})
+socket.bind(5004, "127.0.0.1")
 ```
 
-Internally, `HostRunner` maintains:
+This design ensures:
 
-- a mapping of active session IDs to their corresponding `GstManager`,
-- cleanup handlers for terminated pipelines,
-- and shutdown logic for gracefully stopping all active sessions.
-
-Each session is isolated from every other session, allowing multiple phones to connect simultaneously without sharing GStreamer processes.
-
-The `HostRunner` itself is created lazily through `ensureHostRunnerActive()`, meaning GStreamer resources are only allocated once the first streaming session is requested.
+- Screen capture and encoding occur **only once** regardless of the number of connected viewers.
+- Zero CPU/GPU duplication for multiple viewers.
+- RTP packets are forwarded directly into `werift` `MediaStreamTrack` objects in memory.
 
 ---
 
-## GStreamer Installation
-
-Rein automatically installs or locates GStreamer during `npm install` using `scripts/install-gstreamer.js`.
-
-Installation behavior varies by platform:
-
-| Platform | Installation Strategy |
-|----------|-----------------------|
-| Linux | Uses the system installation (`gst-launch-1.0`) if available. |
-| macOS | Downloads and installs the official GStreamer `.pkg` when required. |
-| Windows | Downloads and extracts the official GStreamer distribution automatically. |
-
-After installation, `gstPaths.ts` resolves the executable location by:
-
-1. Searching common installation directories.
-2. Falling back to `gst-launch-1.0` on the system `PATH`.
-3. Configuring required environment variables such as `GST_PLUGIN_PATH` and `GST_PLUGIN_SCANNER` before launching the pipeline.
-
-This allows Rein to locate plugins consistently across supported operating systems without requiring manual configuration.
-
----
-
-## Video Parameters
-
-The streaming pipeline uses a consistent configuration across all platforms to balance quality, bandwidth usage, and latency.
+## Video Parameters Summary
 
 | Parameter | macOS | Linux | Windows |
 |---|---|---|---|
-| Codec | H.264 (`vtenc_h264`) | VP8 (`vp8enc`) | VP8 (`vp8enc`) |
-| Bitrate | 2.5 Mbps | 2.5 Mbps | 2.5 Mbps |
-| Framerate | 30 FPS | 30 FPS | 30 FPS |
-| Keyframe Interval | Every 15 frames | Every 15 frames | Every 15 frames |
-| Hardware Acceleration | ✅ VideoToolbox | ❌ Software | ❌ Software |
-| Color Format | NV12 | Automatic | Automatic |
-
-These settings prioritize responsive remote interaction over maximum visual quality, keeping latency low while maintaining smooth desktop playback.
+| Codec | H.264 (`x264enc`) | H.264 (`x264enc`) | H.264 (`x264enc`) |
+| Profile | Baseline | Baseline | Baseline |
+| Tuning | `zerolatency` | `zerolatency` | `zerolatency` |
+| Speed Preset | `ultrafast` | `ultrafast` | `ultrafast` |
+| Bitrate / Speed | Variable ultrafast | Variable ultrafast | Variable ultrafast |
+| Framerate | 60 FPS | 60 FPS | 60 FPS |
+| Keyframe Interval | Every 30 frames (0.5s) | Every 30 frames (0.5s) | Every 30 frames (0.5s) |
+| Transport | UDP `127.0.0.1:5004` | UDP `127.0.0.1:5004` | UDP `127.0.0.1:5004` |
 
 ---
 
 ## Privacy Guarantee
 
-Rein's streaming architecture is designed so that the HTTP server never becomes part of the video data path.
-
-```text
-Desktop
-    │
-Encoded RTP
-    │
-    ▼
-DTLS-SRTP
-    │
-    ▼
-Phone
-
-HTTP Server
-    │
-    └── SDP + ICE only
-```
-
-GStreamer encodes the captured desktop into RTP packets and hands them directly to `whipclientsink`, which establishes a secure WebRTC connection with the browser using DTLS-SRTP.
-
-The HTTP server participates only in signaling by exchanging SDP offers, answers, and ICE candidates. It never receives, decodes, processes, stores, or forwards the desktop video itself.
-
-This peer-to-peer architecture minimizes bandwidth usage on the server while ensuring desktop frames remain private between the host and the connected client.
+Rein's streaming architecture ensures desktop video stays local to your machine and network. Encoded RTP packets are sent only to local UDP port 5004 and relayed directly over encrypted WebRTC DTLS-SRTP connections to authenticated clients on your LAN. No media is ever sent to external cloud servers or third-party relays.
