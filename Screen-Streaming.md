@@ -5,43 +5,8 @@ The HTTP server handles WebSocket signaling (`/ws`) and host engine controls (`/
 ---
 
 ## Architecture
+<img width="1253" height="2618" alt="Untitled-2026-08-02-1922" src="https://github.com/user-attachments/assets/50285f5f-07ea-4463-8b60-694832c126fb" />
 
-```text
-Desktop Screen
-      │
-      ▼
-CaptureProvider
-      │
-      ├── Windows       → d3d11screencapturesrc
-      ├── macOS         → avfvideosrc
-      ├── Linux X11     → ximagesrc
-      └── Linux Wayland → XDG Desktop Portal → PipeWire → pipewiresrc
-      │
-      ▼
-GStreamer Pipeline (GstManager)
-      │
-      ├── queue (max-size-buffers=1, leaky=downstream)
-      ├── videoconvert
-      ├── videorate (60 FPS: video/x-raw,framerate=60/1)
-      ├── Encoder: x264enc (tune=zerolatency, speed-preset=ultrafast, key-int-max=30)
-      ├── h264parse (video/x-h264,profile=baseline)
-      ├── rtph264pay (config-interval=-1, pt=96)
-      └── udpsink (host=127.0.0.1, port=5004, sync=false, async=false)
-      │
-      ▼
-UDP Socket (127.0.0.1:5004)
-      │
-      ▼
-WebRTCManager (werift)
-      │
-      ├── socket.on("message") → videoTrack.writeRtp(msg)
-      │
-      ▼
-RTCPeerConnection (videoTrack)
-      │
-      ▼
-Phone / Client Display (<video> element)
-```
 
 ---
 
