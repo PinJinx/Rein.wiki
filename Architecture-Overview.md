@@ -3,8 +3,9 @@ Rein follows a layered peer-to-peer architecture where high-frequency data is ex
 ---
 
 ## Overall Diagram
-
-<img width="1280" height="1240" alt="Group 1" src="https://github.com/user-attachments/assets/17234115-22fa-41f5-b9f4-b816744c7dad" />
+<p align="center">
+<img width="1300" height="720" alt="Group 1 (1)" src="https://github.com/user-attachments/assets/fa201523-47d3-459e-bbed-c92fcf85c32e" />
+</p>
 
 ### 1. WebRTC Architecture
 
