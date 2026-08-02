@@ -1,4 +1,4 @@
-# Summary
+# Wiki
 
 * [Welcome to Rein](Home)
 
