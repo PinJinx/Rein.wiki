@@ -5,7 +5,14 @@ The HTTP server handles WebSocket signaling (`/ws`) and host engine controls (`/
 ---
 
 ## Architecture
-<img width="1253" height="2618" alt="Untitled-2026-08-02-1922" src="https://github.com/user-attachments/assets/50285f5f-07ea-4463-8b60-694832c126fb" />
+<p align="center">
+  <img
+    width="626"
+    height="1309"
+    alt="Untitled-2026-08-02-1922"
+    src="https://github.com/user-attachments/assets/50285f5f-07ea-4463-8b60-694832c126fb"
+  />
+</p>
 
 
 ---
