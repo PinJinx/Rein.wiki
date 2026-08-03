@@ -1,5 +1,3 @@
-# API Reference
-
 All endpoints are served on the host server port (default: `3000`). All `/api/*` paths and WebSocket upgrades (`/ws`) are handled directly by Rein.
 
 ---
