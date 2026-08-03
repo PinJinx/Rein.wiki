@@ -20,4 +20,4 @@
 
 ## API
 
-* [HTTP & DataChannel API](endpoints)
+* [HTTP & DataChannel API](API-Reference)
