@@ -8,7 +8,7 @@ From a user's perspective, every interaction feels like using a physical trackpa
 
 Every input event follows the same processing pipeline.
 
-<img width="1080" height="360" alt="Untitled-2026-08-02-1922 (5)" src="https://github.com/user-attachments/assets/bf9e067f-ee20-42dd-ab43-82404b451c74" />
+<img width="720" height="240" alt="Untitled-2026-08-02-1922 (5)" src="https://github.com/user-attachments/assets/bf9e067f-ee20-42dd-ab43-82404b451c74" />
 
 
 ---
