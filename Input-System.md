@@ -8,60 +8,8 @@ From a user's perspective, every interaction feels like using a physical trackpa
 
 Every input event follows the same processing pipeline.
 
-```text
-Phone Touch Event
-       │
-       ▼
-useTrackpadGesture
-       │
-       ▼
-ConnectionProvider
-       │
-       ▼
-WebRTC DataChannel (input-unordered / input-ordered)
-       │
-       ▼
-WebRTCManager (werift)
-       │
-       ▼
-InputHandler
-       │
-       ▼
-Platform Injector
-       ├── Linux   → /dev/uinput (Koffi C FFI)
-       ├── macOS   → CoreGraphics (CGEvent)
-       └── Windows → SendInput / Synthetic Pointer API
-```
+<img width="1080" height="360" alt="Untitled-2026-08-02-1922 (5)" src="https://github.com/user-attachments/assets/bf9e067f-ee20-42dd-ab43-82404b451c74" />
 
-The complete flow is illustrated below.
-
-```text
-Phone Touch Event
-       │
-       ▼
-useTrackpadGesture (React Hook)
-  ├── 1-finger move    →  { type: "move", dx, dy }
-  ├── 2-finger pan     →  { type: "scroll", dx, dy }
-  ├── 2-finger pinch   →  { type: "zoom", delta }
-  ├── tap              →  click
-  ├── long press       →  drag
-  └── keyboard input
-       │
-       ▼
-ConnectionProvider (Dual DataChannels + ping/pong)
-       │
-       ▼
-WebRTC DataChannel
-       │
-       ▼
-WebRTCManager (werift RTCPeerConnection)
-       │
-       ▼
-InputHandler (8ms Throttle + Acceleration)
-       │
-       ▼
-Platform Injector
-```
 
 ---
 
