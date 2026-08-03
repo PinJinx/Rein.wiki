@@ -67,23 +67,8 @@ Small unintended movements are ignored before a gesture begins.
 ## Drag Detection
 
 Dragging is implemented by delaying the release of an initial tap.
+<img width="1140" height="669" alt="Untitled-2026-08-02-1922 (7)" src="https://github.com/user-attachments/assets/567c164f-2132-4ef7-9b6d-c2cffcf5fa6c" />
 
-```text
-touchstart
-      │
-      ▼
-Tap candidate
-      │
-      ├── Finger lifted quickly
-      │        ▼
-      │      Click
-      │
-      └── Second touch before timeout
-               ▼
-        Hold left button
-               ▼
-              Drag
-```
 
 ---
 
