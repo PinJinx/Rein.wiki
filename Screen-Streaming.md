@@ -5,9 +5,8 @@ The HTTP server handles WebSocket signaling (`/ws`) and host engine controls (`/
 ---
 
 ## Architecture
-<p align="center">
+
 <img width="626" height="948" alt="Chart1" src="https://github.com/user-attachments/assets/577ca3d1-68ca-40ad-9f51-82850b1dfd6a" />
-</p>
 
 
 ---
@@ -27,28 +26,7 @@ Its responsibilities include:
 
 The overall startup flow is:
 
-```text
-Initialize CaptureProvider
-           │
-           ▼
-Build Pipeline Arguments
-           │
-           ▼
-Resolve GStreamer Binary Paths
-           │
-           ▼
-Launch gst-launch-1.0
-           │
-           ▼
-Monitor stdout / stderr
-           │
-     ┌─────┴─────┐
-     │           │
-  Success      Spawn Failure
-     │           │
-     ▼           ▼
-Streaming   Log Error & Set Status "error"
-```
+<img width="540" height="1105" alt="Untitled-2026-08-02-1922 (1)" src="https://github.com/user-attachments/assets/77ede1e9-fdea-4d23-b295-89d98c47fccb" />
 
 Because the capture backend is selected by `CaptureProvider`, the rest of the processing and encoding pipeline remains identical across all supported operating systems.
 
@@ -58,37 +36,7 @@ Because the capture backend is selected by `CaptureProvider`, the rest of the pr
 
 Every platform contributes its own capture source through `CaptureProvider`. After that, `GstManager` appends a common high-performance processing and encoding pipeline:
 
-```text
-Capture Source
-      │
-      ▼
-queue
-(max-size-buffers=1,
- leaky=downstream)
-      │
-      ▼
-videoconvert
-      │
-      ▼
-videorate
-(video/x-raw,framerate=60/1)
-      │
-      ▼
-x264enc
-(tune=zerolatency, speed-preset=ultrafast, key-int-max=30)
-      │
-      ▼
-h264parse
-(video/x-h264,profile=baseline)
-      │
-      ▼
-rtph264pay
-(config-interval=-1, pt=96)
-      │
-      ▼
-udpsink
-(host=127.0.0.1, port=5004, sync=false, async=false)
-```
+<img width="1096" height="394" alt="Untitled-2026-08-02-1922 (2)" src="https://github.com/user-attachments/assets/92993b2c-9c12-4b0e-84fc-6cca3e86b6f6" />
 
 ### Processing & Encoding Parameters
 
@@ -133,18 +81,7 @@ During startup, `createCaptureProvider()` detects the operating system using `os
 
 Windows uses **DirectX 11 Desktop Duplication (DXGI)** through GStreamer's `d3d11screencapturesrc`.
 
-```text
-d3d11screencapturesrc
-        │
-        ▼
-queue (max-size-buffers=5, leaky=downstream)
-        │
-        ▼
-d3d11convert
-        │
-        ▼
-d3d11download
-```
+<img width="1047" height="140" alt="Untitled-2026-08-02-1922 (3)" src="https://github.com/user-attachments/assets/9d477ea3-fd20-42c4-9f7f-06e90c7579b1" />
 
 Using Direct3D keeps the capture process GPU-accelerated, minimizing CPU overhead during screen capture.
 
@@ -171,21 +108,7 @@ Wayland requires applications to request screen capture permission via the **XDG
 
 The capture workflow is:
 
-```text
-D-Bus Session Setup
-        │
-        ▼
-Create ScreenCast Session
-        │
-        ▼
-Select Monitor / Window
-        │
-        ▼
-Obtain PipeWire Node ID
-        │
-        ▼
-pipewiresrc path=<nodeId>
-```
+<img width="933" height="254" alt="Untitled-2026-08-02-1922 (4)" src="https://github.com/user-attachments/assets/9951e27f-923a-424a-89b4-aedc85e00f3a" />
 
 Internally, `ImplementDbus` (`src/server/gstreamer/utils.ts`) interacts with D-Bus services using `dbus-next`:
 
