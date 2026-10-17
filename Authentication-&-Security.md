@@ -1,4 +1,4 @@
-Rein's security model is designed for **local network use** — it doesn't assume a public internet threat model, but does protect against unauthorized access from other devices on the same LAN.
+Rein's security model is designed for **local network use** — it does not assume a public internet threat model, but does strictly protect against unauthorized access, eavesdropping, and accidental exposure from other devices on the same local area network (LAN).
 
 ---
 
@@ -6,93 +6,51 @@ Rein's security model is designed for **local network use** — it doesn't assum
 
 | Threat | Mitigation |
 |---|---|
-| Unauthorized LAN device controlling desktop | Bearer token or `?token=` required for all remote REST & WebSocket endpoints |
-| Token theft via URL interception | Tokens generated with 128-bit CSPRNG, stored in `localStorage` on mobile client |
-| Token brute-force | 128-bit cryptographic random UUID |
+| Unauthorized LAN device controlling desktop | Bearer token (`Authorization: Bearer <token>`) or `?token=` query required for all remote REST & SSE endpoints |
+| Token brute-force & prediction | 128-bit CSPRNG UUID v4 (2^122 bits of cryptographic entropy) |
 | Timing attacks on token comparison | `crypto.timingSafeEqual()` used for all token verification |
-| Remote code execution via config | Server-side allowlist of config keys + type/range validation in `POST /api/config` |
-| Request body attacks | Max body size: 1 MB (`MAX_BODY_BYTES`) |
-| Cross-origin attacks | Server only responds to `/api/*` paths and `/ws` WebSocket upgrade |
-| Token persistence | File permissions `0o600` (`tokens.json`) |
-| Sensitive data in logs | Stream credentials redacted from log output |
+| Localhost privilege escalation | Sensitive token generation (`POST /api/auth/token`) restricted to loopback interfaces only (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`); returns `403 Forbidden` to remote callers |
+| Command injection via clipboard | Host clipboard writers stream text directly to child process `stdin` via Node.js `spawn` with piped stdio, bypassing shell evaluation |
+| Directory traversal via file sharing | File uploads sanitize paths using `path.basename()`, reject null bytes and `.` / `..`, and resolve exclusively within `uploadDir` |
+| Denial of service via oversized uploads | File upload body stream aborted if payload exceeds `MAX_FILE_BYTES = 512 MB` |
+| Directory browsing information disclosure | `GET /api/files/browse` automatically filters hidden files (`.` prefix) and skips unreadable symlinks |
+| Token file unauthorized reading | Persisted `tokens.json` written with file mode `0o600` (owner read/write only) |
+| Configuration injection & tampering | Server validates property ranges and allowlists in `POST /api/config` |
+| Request body buffer exhaustion | JSON body parser enforces `1 MB` maximum payload limit |
 
 ---
 
-## Token Generation
+## Token Generation & Storage
 
 ```typescript
 export function generateToken(): string {
-  return crypto.randomUUID() // 128-bit CSPRNG — 2^122 entropy
+  return crypto.randomUUID() // 128-bit CSPRNG via OS entropy
 }
 ```
 
-A UUID v4 is used: 122 bits of cryptographic randomness. This is generated via Node.js `crypto.randomUUID()`, which uses the OS CSPRNG.
+Tokens are generated via Node.js `crypto.randomUUID()`.
+
+### Token Persistence (`src/server/tokenStore.ts`)
+
+Tokens persist to `tokens.json` in user data directories (`REIN_DATA_DIR`, `$XDG_CONFIG_HOME/rein/`, or `~/.config/rein/`):
+
+- **Owner-Only Permissions (`0o600`)**:
+  ```typescript
+  await writeFile(TOKENS_FILE, JSON.stringify(tokens, null, 2), {
+    encoding: "utf-8",
+    mode: 0o600
+  })
+  ```
+- **Write Throttling**:
+  Saves are throttled to **once per minute** to prevent disk wear during active sessions, except for forced writes when generating or revoking tokens.
+- **Expiration & Purging**:
+  Tokens remain valid for **10 days** from their last use (`EXPIRY_MS = 10 * 24 * 60 * 60 * 1000`). Each authenticated request touches the token (`lastUsed = Date.now()`). Inactive tokens are purged automatically.
 
 ---
 
-## Token Lifecycle
+## Timing-Safe Verification
 
-```
-POST /api/auth/token (localhost only)
-  └─ getActiveToken()  → return existing if present (avoids QR regeneration)
-  └─ generateToken()   → crypto.randomUUID()
-  └─ storeToken(token) → persist to tokens.json
-  └─ return { token }
-
-Settings page encodes token into QR: http://<LAN_IP>:<PORT>/trackpad?token=<TOKEN>
-
-Phone scans QR → opens /trackpad?token=<TOKEN>
-  └─ Token saved to localStorage ("rein_auth_token")
-  └─ All API calls include: Authorization: Bearer <TOKEN>
-  └─ WebSocket connection connects to: ws://<LAN_IP>:<PORT>/ws?token=<TOKEN>
-```
-
----
-
-## Token Store (`src/server/tokenStore.ts`)
-
-### Persistence
-
-Tokens are persisted to `tokens.json` (adjacent to the server source):
-
-```typescript
-const TOKENS_FILE = path.resolve(__dirname, "../tokens.json")
-const EXPIRY_MS = 10 * 24 * 60 * 60 * 1000 // 10 days
-```
-
-File is written with mode `0o600`:
-
-```typescript
-await writeFile(TOKENS_FILE, JSON.stringify(tokens, null, 2), {
-  encoding: "utf-8",
-  mode: 0o600 // Owner read/write only — prevents other users from reading tokens
-})
-```
-
-### Write Throttling
-
-To avoid frequent disk writes during an active session, saves are throttled to **once per minute** (except for forced saves on token create/delete):
-
-```typescript
-const SAVE_THROTTLE_MS = 60 * 1000
-if (!force && now - lastSaveTime < SAVE_THROTTLE_MS) return
-```
-
-### Expiry
-
-Tokens expire after 10 days of inactivity. `purgeExpired()` is called on read operations:
-
-```typescript
-function purgeExpired(): void {
-  tokens = tokens.filter((t) => now - t.lastUsed < EXPIRY_MS)
-}
-```
-
-Each successful auth call runs `touchToken(token)` to reset the `lastUsed` timestamp.
-
-### Timing-Safe Comparison
-
-All token lookups use `crypto.timingSafeEqual()` to prevent timing side-channel attacks:
+To eliminate timing side-channel attacks during authentication checks, all comparisons use `crypto.timingSafeEqual()`:
 
 ```typescript
 function timingSafeEqual(a: string, b: string): boolean {
@@ -103,9 +61,9 @@ function timingSafeEqual(a: string, b: string): boolean {
 
 ---
 
-## Authorization Middleware
+## Authorization Middleware & Rules
 
-### `isLoopbackAddress(addr)`
+### Localhost Loopback Checks (`isLoopbackAddress`)
 
 ```typescript
 export function isLoopbackAddress(addr?: string): boolean {
@@ -113,75 +71,58 @@ export function isLoopbackAddress(addr?: string): boolean {
 }
 ```
 
-Localhost requests bypass token checks. This allows the Settings page (running in the browser or Electron on the desktop itself) to load and execute API calls without requiring a token.
+- **Localhost Bypass**: Local requests originating from loopback addresses bypass token checks. This allows the Settings page or desktop Electron window to manage the host without needing manual token configuration.
+- **Localhost-Only Endpoints**: Sensitive administrative actions like `POST /api/auth/token` enforce loopback validation and immediately return `403` to any remote network caller.
 
-### `requireAuth(req, res)`
+### Remote Request Authorization (`requireAuth`)
 
-Used for API endpoints:
-
-```typescript
-function requireAuth(req: IncomingMessage, res: ServerResponse): boolean {
-  const addr = req.socket.remoteAddress
-  if (isLoopbackAddress(addr)) return true // Localhost always passes
-
-  const authHeader = req.headers.authorization ?? ""
-  let token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null
-
-  if (!token) {
-    const url = new URL(req.url ?? "", `http://${req.headers.host}`)
-    token = url.searchParams.get("token")
-  }
-
-  if (!token || !isKnownToken(token)) {
-    json(res, 401, { error: "Unauthorized" })
-    return false
-  }
-  return true
-}
-```
-
-### WebSocket Authorization (`/ws`)
-
-During WebSocket upgrade in `WebRTCManager` (`src/server/webRTC.ts`):
-
-```typescript
-if (url.pathname === "/ws") {
-  const addr = request.socket.remoteAddress
-  const isLocal = isLoopbackAddress(addr)
-  const token = url.searchParams.get("token")
-  if (!isLocal && (!token || !isKnownToken(token))) {
-    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n")
-    socket.destroy()
-    return
-  }
-  this.wss.handleUpgrade(...)
-}
-```
+All other API endpoints (`/api/host/*`, `/api/rtc/*`, `/api/config`, `/api/files/*`, `/api/clipboard/*`, `/api/debug/*`) check:
+1. If caller is loopback (`isLoopbackAddress`), allow immediately.
+2. Otherwise, extract token from `Authorization: Bearer <token>` or `?token=<token>`.
+3. Verify token with `isKnownToken(token)`.
+4. If invalid or missing, respond immediately with `401 Unauthorized`.
 
 ---
 
-## QR Code & URL Structure
+## File Transfer Security
 
-The QR code generated on the settings page encodes:
+The bidirectional file sharing feature (`src/server/signalling/handlers/fileShare.ts`) enforces strict filesystem isolation:
 
-```
-http://<LAN_IP>:<PORT>/trackpad?token=<TOKEN>
-```
-
-On the phone:
-1. Token is extracted from `?token=` query parameter.
-2. Saved to `localStorage` as `rein_auth_token`.
-3. Sent with WebSocket signaling connection (`/ws?token=<token>`) and included as `Authorization: Bearer <token>` in API calls.
+1. **Path Traversal Sanitization**:
+   ```typescript
+   const normalizedName = name.replace(/\\/g, "/")
+   const safeName = path.basename(normalizedName)
+   if (!safeName || safeName === "." || safeName === "..") {
+     return json(res, 400, { ok: false, error: "Invalid file name" })
+   }
+   const filePath = path.join(uploadDir, safeName)
+   ```
+2. **Directory Isolation**:
+   Files are uploaded strictly to the configured `uploadDir` (default: `~/Downloads/ReinShared`).
+3. **Stream Boundary Enforcement**:
+   Multipart parser accumulates data chunks and destroys the request stream if cumulative size exceeds `512 MB`.
 
 ---
 
-## Threat Model Limitations
+## Clipboard Safety
 
-Rein is designed for trusted local networks:
+Clipboard read and write operations (`src/server/clipboard.ts`) execute platform-native utilities without passing raw text through a shell:
 
-- **Network sniffing**: HTTP is used by default on LANs. For untrusted network environments, use a VPN or TLS reverse proxy.
-- **Malicious LAN members**: Anyone who captures the QR code or intercepts the token URL can interact with the desktop.
-- **Physical access**: Anyone who can see the QR code on screen can scan it.
+- **Windows**: Invokes `powershell.exe` with `-NoProfile -Command` and pipes text directly into `[Console]::In.ReadToEnd()` via child process `stdin`.
+- **macOS**: Spawns `pbcopy` and `pbpaste` directly with piped stdin/stdout.
+- **Linux**: Spawns `wl-copy`/`wl-paste` (Wayland) or `xclip`/`xsel` (X11) directly with arguments and piped streams.
+- **Session Enforcement**: Both `/api/clipboard/copy` and `/api/clipboard/paste` require an active WebRTC session ID belonging to an authenticated viewer.
 
+---
 
-For public or enterprise deployments, Rein should be run behind a reverse proxy with TLS.
+## QR Code & Connection Handshake
+
+1. Desktop Settings UI fetches `POST /api/auth/token` on `localhost`.
+2. Encodes connection URL into QR code:
+   ```text
+   http://<LAN_IP>:<PORT>/trackpad?token=<TOKEN>
+   ```
+3. Viewer scans QR code:
+   - Client stores token in `localStorage` under `rein_auth_token`.
+   - Sends `Authorization: Bearer <TOKEN>` in all subsequent HTTP and SSE signaling requests (`/api/rtc/offer`, `/api/rtc/answer`, `/api/rtc/ice`, `/api/rtc/session-sse`).
+

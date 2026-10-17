@@ -1,10 +1,13 @@
-Rein uses a lightweight **Node.js HTTP server** attached via Vite middleware or running in standalone Nitro production mode that powers all backend functionality, including WebRTC signaling, input dispatching, authentication, configuration, log streaming, and screen capture management.
+Rein uses a lightweight **Node.js HTTP server** attached via Vite middleware in development or running inside standalone Nitro in production. It powers all backend functionality, including WebRTC REST/SSE signaling, input dispatching, authentication, configuration, log streaming, clipboard synchronization, bidirectional file sharing, and screen and audio capture management.
 
 ---
 
-# Server Entry Point
+# Server Entry Point & Lifecycle
 
-The HTTP server is attached through a custom Vite plugin in development or embedded into Nitro in production.
+The server routes and background engines are mounted by calling `attachSignalingRoutes(server)` from `src/server/signalling/server.ts`.
+
+### Development Mode (Vite Plugin)
+In `vite.config.ts`, a custom plugin hooks into Vite's dev and preview servers:
 
 ```ts
 // vite.config.ts (simplified)
@@ -19,67 +22,104 @@ The HTTP server is attached through a custom Vite plugin in development or embed
 }
 ```
 
-The plugin registers Rein's API routes before Vite's middleware by using:
+Vite injects Rein's `handleApiRequest` directly into `server.middlewares`.
+
+### Production Mode (Nitro Plugin)
+In production, TanStack Start compiles with Nitro. Rein includes a Nitro runtime plugin (`src/server/nitro-plugin.ts`) that intercepts the HTTP server's initial `listen()` call:
 
 ```ts
-server.middlewares.use(handleApiRequest)
-// or httpServer.on("request", handleApiRequest)
+// src/server/nitro-plugin.ts
+export default function (_nitroApp: any) {
+  const origListen = net.Server.prototype.listen
+  net.Server.prototype.listen = function (this: any, ...args: any[]) {
+    net.Server.prototype.listen = origListen
+    attachSignalingRoutes(this)
+    return origListen.apply(this, args)
+  }
+}
 ```
 
-As a result, every request to `/api/*` and WebSocket upgrades to `/ws` are handled directly by Rein.
+This attaches all `/api/*` route handlers, starts the `WebRTCManager`, and spawns the `GstManager` automatically when the compiled server launches.
 
 ---
 
-# API Routes & WebSockets
+# Modular Directory Structure
 
-The server exposes a compact set of REST endpoints and a WebSocket signaling endpoint.
+The server implementation is structured into focused modules under `src/server/`:
 
-| Method | Endpoint | Purpose | Authentication |
-|---------|----------|---------|----------------|
-| GET | `/api/host/ip` | Returns the host's LAN IP address | Token or localhost |
-| POST | `/api/host/start` | Starts the GStreamer capture engine | Token or localhost |
-| POST | `/api/host/stop` | Stops the GStreamer capture engine | Token or localhost |
-| GET | `/api/host/status` | Returns the host engine status | Token or localhost |
-| POST | `/api/auth/token` | Generates or returns active authentication token | Localhost only |
-| POST | `/api/config` | Updates mouse sensitivity & scroll settings | Token or localhost |
-| GET | `/api/debug/sessions` | Returns active WebRTC session snapshots | Token or localhost |
-| POST | `/api/debug/report-latency` | Receives client RTT latency telemetry | Token or localhost |
-| GET | `/api/debug/logs` | Opens Server-Sent Events stream for live server logs | Token or localhost |
-| WS | `/ws` | WebSocket endpoint for WebRTC signaling (offer/answer/ICE) | Token parameter or localhost |
+```text
+src/server/
+├── signalling/
+│   ├── server.ts              # HTTP route router, middleware attachment, lifecycle
+│   ├── webRTC.ts              # werift WebRTCManager, track setup, session coordinator
+│   ├── utils.ts               # requireAuth, parseJsonBody, json response helpers
+│   └── handlers/
+│       ├── rtc.ts             # REST signaling handlers (offer, answer, ice, session-sse)
+│       ├── udpSocket.ts       # UdpSocketManager: dual sockets on 5004 (video) & 5006 (audio)
+│       ├── sessionStore.ts    # ClientSession map, disconnect grace timers, session events
+│       ├── fileShare.ts       # Directory browser, multipart file uploads, downloads, SSE
+│       └── debug.ts           # Session snapshots, RTT latency reporting, SSE logs
+├── drivers/                   # Platform native input injectors (Linux, macOS, Windows)
+├── gstreamer/                 # GstManager, CaptureProviders, D-Bus portal integration
+├── clipboard.ts               # Host OS clipboard read/write (pbcopy/pbpaste, PS, wl-clipboard)
+├── InputHandler.ts            # Input validation, 8ms throttle, acceleration, driver dispatch
+├── tokenStore.ts              # Cryptographic tokens, timing-safe compare, tokens.json persistence
+├── nitro-plugin.ts            # Production Nitro HTTP server listener patch
+├── constants.ts               # Server port, throttle, buffer, and packet constants
+└── types.ts                   # Core input message and driver interface types
+```
 
 ---
 
-# Shared Server State
+# API Routes Reference
 
-The server maintains runtime state using module-level singletons in `src/server/server.ts` and `src/server/webRTC.ts`.
+| Category | Method | Endpoint | Purpose | Authentication |
+|---|---|---|---|---|
+| **Host** | `GET` | `/api/host/ip` | Returns host LAN IP address | Token or localhost |
+| | `POST` | `/api/host/start` | Starts the GStreamer capture engine | Token or localhost |
+| | `POST` | `/api/host/stop` | Stops the GStreamer capture engine | Token or localhost |
+| | `POST` | `/api/host/restart` | Full engine restart (GStreamer + WebRTC) | Token or localhost |
+| | `GET` | `/api/host/status` | Current host engine status (`stopped`, `starting`, `running`, `error`) | Token or localhost |
+| **Auth** | `POST` | `/api/auth/token` | Returns or generates active authentication token | **Localhost only** (`403` for remote) |
+| **RTC Signaling** | `POST` | `/api/rtc/offer` | Initiates session, creates tracks/channels, returns SDP offer | Token or localhost |
+| | `POST` | `/api/rtc/answer` | Applies viewer SDP answer to session | Token or localhost |
+| | `POST` | `/api/rtc/ice` | Submits viewer ICE candidate | Token or localhost |
+| | `GET` | `/api/rtc/session-sse` | SSE stream for host ICE candidates and errors | Token or localhost |
+| | `DELETE` | `/api/rtc/session` | Closes and cleans up an active session | Token or localhost |
+| **Config** | `GET` | `/api/config` | Reads current server configuration | Token or localhost |
+| | `POST` | `/api/config` | Updates runtime input & persisted server config | Token or localhost |
+| **Clipboard** | `POST` | `/api/clipboard/copy` | Triggers copy on host and returns host clipboard text | Token or localhost (active session required) |
+| | `POST` | `/api/clipboard/paste` | Writes text to host clipboard and triggers paste | Token or localhost (active session required) |
+| **Files** | `GET` | `/api/files/browse` | Lists host directories and files at `?path=` | Token or localhost |
+| | `POST` | `/api/files/upload` | Uploads file to host `uploadDir` | Token or localhost |
+| | `GET` | `/api/files/list` | Returns list of uploaded shared files | Token or localhost |
+| | `GET` | `/api/files/download` | Streams file bytes by `?path=` or `?fileId=` | Token or localhost |
+| | `DELETE` | `/api/files` | Deletes shared file by `?fileId=` | Token or localhost |
+| | `GET` | `/api/files/events` | SSE stream for file events (`incoming-file`, `file-deleted`) | Token or localhost |
+| **Debug** | `GET` | `/api/debug/sessions` | Returns active session snapshots & telemetry | Token or localhost |
+| | `POST` | `/api/debug/report-latency` | Receives client RTT latency telemetry | Token or localhost |
+| | `GET` | `/api/debug/logs` | SSE stream for live Winston server logs | Token or localhost |
 
-```ts
-// src/server/server.ts
-let gstManager: GstManager | null = null
-let webrtcManager: WebRTCManager | null = null
-let hostStatus: "stopped" | "starting" | "running" | "error" = "stopped"
-let lastReportedLatencyMs: number | null = null
-const sseClients = new Set<ServerResponse>()
-const logBuffer: string[] = [] // Replay buffer (max 500 lines)
-```
+---
 
-These singletons handle:
+# UDP Socket Manager (`UdpSocketManager`)
 
-- Active viewer sessions (`Map<string, ClientSession>`)
-- Log streaming subscribers (`Set<ServerResponse>`)
-- The active GStreamer child process
-- Machine-wide network telemetry and RTT statistics
+The `UdpSocketManager` (`src/server/signalling/handlers/udpSocket.ts`) owns the local loopback UDP sockets that receive RTP streams from GStreamer:
+
+1. **Video Socket**: Binds to `127.0.0.1:5004` (`RTP_PORT`) with a 4 MB socket receive buffer. Incoming H.264 RTP packets are broadcast to `client.videoTrack.writeRtp(msg)` across all active sessions.
+2. **Audio Socket**: Binds to `127.0.0.1:5006` (`RTP_PORT_AUDIO`) with a 512 KB socket receive buffer. Incoming Opus RTP packets are broadcast to `client.audioTrack.writeRtp(msg)` across all active sessions.
+3. **Resilience & Rebind**: Both sockets are marked `.unref()` so they do not block clean process exit. If a socket errors, `onFailure()` triggers a rebind loop with exponential backoff (500ms to 10s) until successfully rebound.
 
 ---
 
 # Log Streaming (`SseTransport`)
 
-Rein includes a custom Winston transport (`SseTransport`) in `src/server/server.ts` that captures log output and streams it via **Server-Sent Events (SSE)** to clients connected to `/api/debug/logs`.
+Rein includes a custom Winston stream transport (`SseTransport`) in `src/server/signalling/server.ts` that captures log output and streams it via **Server-Sent Events (SSE)** to clients connected to `/api/debug/logs`.
 
 ```ts
 class SseTransport extends winston.transports.Stream {
   constructor() {
-    // Captures log chunks, formats SSE payloads, maintains a 500-entry replay buffer,
+    // Intercepts log chunks, formats SSE payloads, maintains a 500-entry replay buffer,
     // and writes to all active sseClients connections.
   }
 }
@@ -89,67 +129,37 @@ When the Debug Dashboard (`/debug`) opens, connecting to `/api/debug/logs` immed
 
 ---
 
-# WebRTC & UDP Engine (`WebRTCManager`)
+# Configuration & Persistence
 
-The `WebRTCManager` (`src/server/webRTC.ts`) manages:
+Rein distinguishes between read-only application defaults and user-writable configuration:
 
-1. **WebSocket Signaling Server**: Mounted on HTTP server `upgrade` event for `/ws`. Validates tokens and handles SDP offer/answer exchange using `werift`.
-2. **UDP Socket Listener**: Binds to `127.0.0.1:5004` (`RTP_HOST`, `RTP_PORT`). Receives incoming RTP H.264 packets from GStreamer and broadcasts them to all active client peer connections via `videoTrack.writeRtp(msg)`.
-3. **DataChannel Dispatch**: Registers `input-unordered` and `input-ordered` DataChannels, forwards incoming messages to `InputHandler`, and responds to `ping` messages with `pong` heartbeats.
+- **Template Defaults**: `src/server-config.json` stores initial defaults.
+- **User Writable Config**: Located in a user-owned writable path resolved via `src/utils/configHelper.ts`:
+  1. `REIN_DATA_DIR` environment variable (if set, e.g. Electron `app.getPath('userData')`)
+  2. `$XDG_CONFIG_HOME/rein/server-config.json`
+  3. `~/.config/rein/server-config.json`
+
+When updates are posted to `POST /api/config`:
+- Input settings (`sensitivity`, `invertScroll`) are applied immediately in memory to all active `InputHandler` instances via `webrtcManager.updateConfig()`.
+- Pipeline settings (`framerate`, `streamQuality`, `uploadDir`) are persisted to the user config file. If GStreamer settings changed (`framerate` or `streamQuality`), the server automatically triggers `restartServer()` so the GStreamer pipeline takes effect with the new parameters.
 
 ---
 
-# Host Status Management
+# Host Lifecycle & Error Recovery
 
-Host status represents the state of the GStreamer capture engine and WebRTC manager.
+Host status represents the combined health of the GStreamer capture engine and the UDP WebRTC relay:
 
 ```text
 stopped ──► starting ──► running
                │            │
                ▼            ▼
-             error ◄── (UDP/Capture failure)
+             error ◄── (UDP or GStreamer failure)
 ```
 
-| State | Description |
-|--------|-------------|
-| `stopped` | Capture engine is idle |
-| `starting` | GStreamer process is initializing |
-| `running` | GStreamer is actively capturing and sending RTP packets |
-| `error` | GStreamer spawn failed or UDP socket encountered an error |
+`getEffectiveHostStatus()` returns `"error"` if GStreamer fails to spawn or if `UdpSocketManager` encounters an unrecoverable socket bind failure.
 
-`getEffectiveHostStatus()` checks both `hostStatus` and `webrtcManager.hasError()`, automatically reporting `"error"` if the UDP socket fails to bind or encounters an unrecoverable socket error.
-
----
-
-# Configuration Management
-
-Server configuration is stored in `src/server-config.json`.
-
-```json
-{
-  "host": "0.0.0.0",
-  "frontendPort": 3000,
-  "address": "",
-  "inputThrottleMs": 8,
-  "sensitivity": 1.0,
-  "invertScroll": false
-}
-```
-
-When client devices send updates via `POST /api/config`, `WebRTCManager.updateConfig()` propagates mouse sensitivity and scroll inversion in real time to all active `InputHandler` instances without requiring a server restart.
-
----
-
-# LAN IP Detection
-
-To determine the host's LAN IP address for QR code generation, Rein opens a temporary UDP socket and connects to a public IP (`1.1.1.1:1`) without sending any packets.
-
-```ts
-const socket = dgram.createSocket("udp4")
-socket.connect(1, "1.1.1.1", () => {
-  const ip = socket.address().address
-  // Returns host LAN IP
-})
-```
-
-This allows the operating system kernel to select the correct local network interface based on its routing table.
+`POST /api/host/restart` coordinates a clean restart:
+1. Stops the active GStreamer process gracefully.
+2. Shuts down active WebRTC peer connections.
+3. Pauses 200ms to ensure the OS releases bound UDP ports (5004, 5006).
+4. Creates fresh `WebRTCManager` and `GstManager` instances and starts the pipeline.

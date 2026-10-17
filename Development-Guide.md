@@ -6,29 +6,33 @@ This guide covers everything needed to get Rein running locally, contribute code
 
 | Tool | Version | Notes |
 |---|---|---|
-| Node.js | ≥ 18 | LTS recommended |
+| Node.js | ≥ 20 | LTS recommended |
 | npm | Bundled with Node | |
-| GStreamer | 1.20+ | Auto-installed by `postinstall` on macOS/Windows; system package on Linux |
-| Linux: uinput access | — | See Linux-specific setup below |
-| macOS: Accessibility | — | Required for input injection |
+| GStreamer | 1.20+ | Required for desktop capture and audio relay |
+| Linux: uinput access | — | Required for virtual mouse/keyboard/gamepad injection |
+| macOS: Accessibility | — | Required for CoreGraphics input injection |
+| Windows: ViGEmBus | — | Optional: required for virtual Xbox 360 controller emulation |
 
 ---
 
 ## Quick Start
 
 ```bash
-# 1. Clone
+# 1. Clone the repository
 git clone https://github.com/AOSSIE-Org/Rein.git
 cd Rein
 
-# 2. Install (also installs/checks GStreamer via postinstall)
+# 2. Install dependencies
 npm install
 
-# 3. Run dev server
+# 3. Start development server
 npm run dev
 
 # 4. Open in browser
+# Linux/macOS:
 open http://localhost:3000/settings
+# Windows:
+start http://localhost:3000/settings
 ```
 
 ---
@@ -37,7 +41,7 @@ open http://localhost:3000/settings
 
 ### Linux
 
-Rein uses `/dev/uinput` for virtual input devices. Setup is required once:
+Rein uses `/dev/uinput` via `@imxade/inject/linux` to create virtual input devices. Setup is required once:
 
 ```bash
 # Create the uinput group
@@ -62,28 +66,28 @@ ls -l /dev/uinput
 
 #### GStreamer on Linux
 
-Install via your package manager:
+Install GStreamer tools and plugin sets via your package manager:
 
 ```bash
 # Ubuntu / Debian
 sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base \
   gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-  gstreamer1.0-libav
+  gstreamer1.0-libav gstreamer1.0-pulseaudio
 
 # Fedora / RHEL
 sudo dnf install gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good \
-  gstreamer1-plugins-bad-free gstreamer1-plugins-ugly
+  gstreamer1-plugins-bad-free gstreamer1-plugins-ugly gstreamer1-libav
 
 # Arch Linux
-sudo pacman -S gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly
+sudo pacman -S gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav
 ```
 
 #### Wayland (PipeWire + XDG Desktop Portal)
 
-For Wayland sessions, ensure:
+For Wayland sessions, ensure PipeWire and the desktop portal are running:
 ```bash
 systemctl --user status pipewire pipewire-pulse
-systemctl --user status xdg-desktop-portal xdg-desktop-portal-gnome  # or -kde, -wlr, etc.
+systemctl --user status xdg-desktop-portal
 ```
 
 If the portal is not running, start it:
@@ -93,7 +97,7 @@ systemctl --user start xdg-desktop-portal
 
 #### Nix / NixOS
 
-A `shell.nix` is provided:
+A `shell.nix` is provided in the repository root:
 ```bash
 nix-shell
 npm install
@@ -104,16 +108,19 @@ npm run dev
 
 Grant Accessibility permission to your terminal or IDE:
 ```
-System Settings → Privacy & Security → Accessibility → Add your terminal
+System Settings → Privacy & Security → Accessibility → Add your terminal / IDE / Rein
 ```
 
-GStreamer is automatically downloaded by `npm install` (postinstall script).
+Also grant Screen Recording permissions under:
+```
+System Settings → Privacy & Security → Screen Recording → Add your terminal / IDE / Rein
+```
 
 ### Windows
 
-GStreamer is automatically downloaded by `npm install`.
+Install GStreamer for Windows (MSVC build recommended) and add its `bin` directory to your system `PATH`.
 
-For testing, ensure Windows Defender / antivirus doesn't block the GStreamer executable.
+For virtual gamepad controller testing on Windows, install the [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver. Rein automatically links against the bundled `bin/vigme/ViGEmClient.dll`.
 
 ---
 
@@ -121,16 +128,16 @@ For testing, ensure Windows Defender / antivirus doesn't block the GStreamer exe
 
 | Script | Command | Description |
 |---|---|---|
-| `predev` | `biome check . --write` | Auto-format before dev |
-| `dev` | `vite dev --host` | Start Vite dev server |
-| `build` | `vite build` | Production build → `.output/` |
+| `predev` | `biome check . --write` | Auto-format before running development server |
+| `dev` | `vite dev --host` | Start Vite dev server with HTTP REST signaling middleware |
+| `build` | `vite build` | Production build → `.output/` (TanStack Start + Nitro) |
 | `start` | `vite preview --host --open` | Preview production build |
-| `electron` | `npx electron .` | Run Electron (requires production build) |
-| `electron-dev` | `concurrently ...` | Run Electron with Vite dev server |
-| `dist` | `electron-builder` | Package Electron app |
-| `test` | `vitest run` | Run all tests |
-| `check` | `biome check .` | Lint & format check |
-| `check:fix` | `biome check . --write` | Auto-fix lint & format |
+| `electron` | `npx electron .` | Run Electron against compiled production build |
+| `electron-dev` | `concurrently ...` | Run Electron concurrently with Vite dev server (HMR enabled) |
+| `dist` | `electron-builder` | Package Electron desktop app installers |
+| `test` | `vitest run` | Run Vitest unit tests |
+| `check` | `biome check .` | Run Biome lint & format check (CI task) |
+| `check:fix` | `biome check . --write` | Auto-fix all Biome lint and formatting issues |
 
 ---
 
@@ -138,141 +145,122 @@ For testing, ensure Windows Defender / antivirus doesn't block the GStreamer exe
 
 ```
 Rein/
+├── bin/
+│   └── vigme/
+│       └── ViGEmClient.dll       # Bundled ViGEm client DLL for Windows virtual gamepad
 ├── electron/
-│   └── main.cjs              # Electron main process & server process launcher
-├── public/
-│   └── app_icon/             # Application icons
-├── scripts/
-│   └── install-gstreamer.js  # GStreamer postinstall resolution script
+│   └── main.cjs                  # Electron main process & server utilityProcess launcher
+├── public/                       # Static web assets & icons
 ├── src/
 │   ├── components/
-│   │   └── Trackpad/         # React Trackpad UI components
-│   │       ├── Buffer.tsx
-│   │       ├── ControlBar.tsx
-│   │       ├── ErrorComponent.tsx
-│   │       ├── ExtraKeys.tsx
-│   │       ├── ScreenMirror.tsx
-│   │       └── TouchArea.tsx
+│   │   ├── FileTransfer/         # Bidirectional file transfer modal & directory explorer
+│   │   │   └── SendFileComponent.tsx
+│   │   ├── Gamepad/              # Virtual gamepad overlay & layout settings
+│   │   │   ├── GamepadLayoutSettings.tsx
+│   │   │   └── GamepadOverlay.tsx
+│   │   ├── NotFound/             # 404 Not Found route fallback
+│   │   │   └── NotFound.tsx
+│   │   ├── Settings/             # Client & server settings tabs
+│   │   │   ├── ClientTab.tsx
+│   │   │   └── ServerTab.tsx
+│   │   ├── ThemePicker/          # DaisyUI theme selector
+│   │   │   └── ThemePicker.tsx
+│   │   └── Trackpad/             # Remote trackpad UI components
+│   │       ├── Buffer.tsx        # Active modifier buffer display
+│   │       ├── ControlBar.tsx    # Click, scroll, copy, paste, and modifier toggle bar
+│   │       ├── ErrorComponent.tsx# Connection and driver error banners
+│   │       ├── ExtraKeys.tsx     # On-screen special desktop key tray
+│   │       ├── ScreenMirror.tsx  # Video mirror, letterboxing, absolute coordinate mapping
+│   │       └── TouchArea.tsx     # Trackpad touch gesture interaction surface
 │   ├── contexts/
-│   │   ├── ConnectionProvider.tsx  # Dual DataChannel React context & RTT measurement
-│   │   └── DebugContext.tsx         # Client log interception & debug context provider
+│   │   ├── ConnectionProvider.tsx# Dual DataChannel routing, ping/pong latency measurement
+│   │   ├── DebugContext.tsx      # Client log capture & debug context provider
+│   │   └── FileShareContext.tsx  # Remote directory explorer state and file SSE event listener
 │   ├── hooks/
-│   │   ├── useRemoteConnection.ts  # Thin wrapper over ConnectionProvider
-│   │   ├── useTrackpadGesture.ts   # Touch gesture state machine & scroll locking
-│   │   └── useWebRtcStream.ts      # WebSocket signaling, RTCPeerConnection, freeze watchdog
+│   │   ├── useMouseInput.ts      # Direct physical mouse capture, pointer lock, wheel scroll
+│   │   ├── useRemoteConnection.ts# Remote input message dispatcher hook
+│   │   ├── useTrackpadGesture.ts # Touch gesture state machine & scroll axis locking
+│   │   └── useWebRtcStream.ts    # REST + SSE signaling, RTCPeerConnection, freeze watchdog
 │   ├── routes/
-│   │   ├── __root.tsx         # Root layout + navigation bar
-│   │   ├── debug.tsx          # Host telemetry chart, session snapshots, SSE log console
-│   │   ├── index.tsx          # Redirect to /settings
-│   │   ├── settings.tsx       # Settings UI & QR code generator
-│   │   └── trackpad.tsx       # Main remote trackpad control interface
+│   │   ├── __root.tsx            # TanStack Router root layout
+│   │   ├── index.tsx             # Redirect to /settings
+│   │   ├── settings.tsx          # Settings UI & pairing QR code generator
+│   │   ├── trackpad.tsx          # Main remote trackpad control interface
+│   │   ├── gamepad.tsx           # Virtual gamepad controller interface
+│   │   └── debug.tsx             # Host telemetry chart, sessions list, live log console
 │   ├── server/
 │   │   ├── drivers/
-│   │   │   ├── keyMap.ts               # Logical key name → native code mapper
-│   │   │   ├── utils.ts                # Acceleration curve calculations
-│   │   │   ├── linux/                  # /dev/uinput virtual device driver via Koffi FFI
-│   │   │   ├── mac/                    # CoreGraphics CGEvent driver
-│   │   │   └── windows/                # Win32 SendInput & Synthetic Pointer driver
+│   │   │   ├── keyMap.ts         # Platform-independent key name → native scancode mapper
+│   │   │   ├── utils.ts          # Non-linear pointer acceleration calculations
+│   │   │   ├── linux/            # uinput driver via @imxade/inject (mouse, abs pointer, kb, touch, gamepad)
+│   │   │   ├── mac/              # CoreGraphics CGEvent & IOHIDUserDevice gamepad driver
+│   │   │   └── windows/          # Win32 SendInput & ViGEmBus Xbox 360 controller driver
 │   │   ├── gstreamer/
-│   │   │   ├── captureProvider.ts      # Platform screen capture source factory
-│   │   │   ├── gstManager.ts           # gst-launch-1.0 process manager (x264enc + udpsink)
-│   │   │   ├── gstPaths.ts             # GStreamer binary & environment path resolver
-│   │   │   └── utils.ts                # Wayland XDG Desktop Portal & D-Bus helpers
-│   │   ├── constants.ts                # Server constants (RTP_HOST, RTP_PORT 5004)
-│   │   ├── InputHandler.ts             # 8ms throttle, gesture sanitization, driver dispatch
-│   │   ├── server.ts                   # HTTP router, API handlers, SseTransport logging
-│   │   ├── tokenStore.ts               # Token CRUD, timing-safe compare, tokens.json persistence
-│   │   ├── types.ts                    # Shared server-side TypeScript interfaces
-│   │   └── webRTC.ts                   # werift WebRTC manager, WebSocket server (/ws), UDP relay
+│   │   │   ├── captureProvider.ts# Platform screen capture source factory (X11, Wayland, DXGI, AVF)
+│   │   │   ├── gstManager.ts     # gst-launch-1.0 process manager (x264enc + opusenc + udpsink)
+│   │   │   └── utils.ts          # Wayland XDG Desktop Portal D-Bus integration
+│   │   ├── signalling/
+│   │   │   ├── server.ts         # REST API router, Vite/Nitro middleware attachment, lifecycle
+│   │   │   ├── webRTC.ts         # werift WebRTCManager, track setup, session coordinator
+│   │   │   ├── utils.ts          # Authentication check and body parsing helpers
+│   │   │   └── handlers/
+│   │   │       ├── rtc.ts        # Signaling handlers (offer, answer, ice, session-sse, session)
+│   │   │       ├── udpSocket.ts  # UdpSocketManager: dual sockets on 5004 (video) & 5006 (audio)
+│   │   │       ├── sessionStore.ts# Client session state, disconnect timers, event dispatch
+│   │   │       ├── fileShare.ts  # Directory browser, multipart file uploads, downloads, SSE
+│   │   │       └── debug.ts      # Telemetry snapshots, latency reporting, Winston SSE stream
+│   │   ├── clipboard.ts          # Host system clipboard read/write (pbcopy/pbpaste, PS, wl-clipboard)
+│   │   ├── constants.ts          # Server port, buffer sizes, and motion constants
+│   │   ├── InputHandler.ts       # 8ms throttle, gesture sanitization, driver dispatch
+│   │   ├── nitro-plugin.ts       # Production Nitro HTTP server listener patch
+│   │   ├── tokenStore.ts         # Token CRUD, timing-safe compare, tokens.json persistence
+│   │   └── types.ts              # Core input message and driver interface types
 │   ├── utils/
-│   │   ├── i18n.ts                     # Key-value internationalization helper
-│   │   ├── logger.ts                   # Winston logger instance
-│   │   ├── net.ts                      # UDP socket LAN IP detection helper
-│   │   └── welcome.ts                  # CLI startup welcome banner
-│   ├── config.tsx                      # App UI constants (themes, storage keys)
-│   ├── router.tsx                      # TanStack Router setup
-│   ├── routeTree.gen.ts                # Auto-generated TanStack route tree
-│   ├── server-config.json              # Server configuration file
-│   ├── styles.css                      # Global Tailwind CSS styles
-│   ├── tokens.json                     # Persisted auth tokens (gitignored)
-│   └── types.tsx                       # Global TypeScript types
-├── biome.json                          # Biome linter/formatter config
+│   │   ├── binPaths.ts           # Bundled binary resolution helper
+│   │   ├── configHelper.ts       # Writable configuration directory and file helpers
+│   │   ├── i18n.ts               # Key-value internationalization helper
+│   │   ├── logger.ts             # Winston logger instance
+│   │   ├── net.ts                # UDP socket LAN IP detection & loopback address check
+│   │   ├── safeLocalStorage.ts   # SSR-safe localStorage wrapper
+│   │   └── welcome.ts            # CLI startup welcome banner
+│   ├── config.tsx                # App UI constants (themes, storage keys)
+│   ├── router.tsx                # TanStack Router setup
+│   ├── routeTree.gen.ts          # Auto-generated TanStack route tree
+│   ├── server-config.json        # Server configuration template
+│   ├── styles.css                # Global Tailwind CSS styles
+│   └── types.tsx                 # Global frontend TypeScript types
+├── biome.json                    # Biome linter/formatter config
 ├── package.json
-├── postcss.config.js
-├── shell.nix                           # Nix development environment
+├── shell.nix                     # Nix development environment
 ├── tsconfig.json
-└── vite.config.ts                      # Vite build config + signaling middleware plugin
+└── vite.config.ts                # Vite build config + signaling middleware plugin
 ```
-
 
 ---
 
 ## Testing
 
 ### Unit Tests
-
 ```bash
 npm run test
 ```
+Rein uses [Vitest](https://vitest.dev/). Test suites include:
+- `src/server/gamepad.test.ts`: Virtual gamepad input validation and axis throttling tests
+- `src/server/clipboard.test.ts`: Clipboard copy and paste handling tests
+- `src/server/drivers/linux/linux-driver.test.ts`: Linux uinput injector tests
+- `src/utils/safeLocalStorage.test.ts`: Safe local storage fallback tests
 
-Uses [Vitest](https://vitest.dev/) with jsdom. Test files follow the `*.test.ts` / `*.spec.ts` convention.
-
-### Manual Testing on a VM
-
-1. Set VirtualBox network adapter to **Bridged Adapter**
-2. Select your active Wi-Fi or Ethernet interface
-3. Run `npm run dev` in the VM
-4. Find the VM's LAN IP: `ip addr` or `hostname -I`
-5. Connect your phone to the same Wi-Fi
-6. Navigate to `http://<VM_IP>:3000/settings`
-
-### Testing Without GStreamer
-
-If GStreamer is not available, the pipeline falls back to `videotestsrc pattern=ball` — an animated ball pattern. This allows testing the WebRTC data channel input path without a real screen capture.
-
----
-
-## Code Style
-
-Rein uses [Biome](https://biomejs.dev/) for linting and formatting:
-
+### Linting and Formatting
 ```bash
-npm run check        # Check only
-npm run check:fix    # Auto-fix
+npm run check        # Check lint and formatting (what CI runs)
+npm run check:fix    # Auto-fix lint and formatting issues
 ```
 
-Key style rules:
-- ES6+ syntax, `const` preferred over `let`
-- No `any` types
-- Arrow functions for callbacks
-- No `console.log` in committed code (use `logger.ts`)
-- Keep functions small and focused
-
 ---
 
-## Contributing
+## Contributing Workflow
 
-1. Join the [Discord server](https://discord.com/invite/C8wHmwtczs) (Project → Rein) — **mandatory**
-2. Find or create an issue
-3. Fork the repo and create a feature branch
-4. Make changes, run `npm run check:fix` and `npm run test`
-5. Submit a PR with a clear description
-6. Post your PR link in the Discord channel
-
-See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the full guide.
-
----
-
-## Environment Variables
-
-| Variable | Used By | Description |
-|---|---|---|
-| `DISPLAY` | GStreamer (X11) | X11 display (default `:0`) |
-| `XAUTHORITY` | GStreamer (X11) | X11 auth cookie path |
-| `XDG_SESSION_TYPE` | CaptureProvider | Detect Wayland session |
-| `WAYLAND_DISPLAY` | CaptureProvider | Detect Wayland session |
-| `GST_PLUGIN_PATH` | GstManager | GStreamer plugin search path |
-| `GST_PLUGIN_SCANNER` | GstManager | GStreamer plugin scanner binary |
-| `VITE_DEV_SERVER_URL` | Electron dev | URL for Electron to load |
-| `HOST` | Nitro production | Server bind address |
-| `PORT` | Nitro production | Server port |
+1. Join the [Discord server](https://discord.com/invite/C8wHmwtczs) (`Project -> Rein` channel) — **mandatory**.
+2. Reference issues using `#<number>` in PR titles and descriptions.
+3. Keep pull requests focused on a single feature or bug fix.
+4. Before submitting a PR, ensure `npm run check`, `npm run test`, and `npm run build` pass locally.

@@ -1,6 +1,6 @@
-Rein can be used either as a standard web application or as a native desktop application. While the web version runs directly in the browser, the Electron build packages the frontend together with the production server into a single desktop application.
+Rein can be used either as a standard web application or as a native desktop application. While the web version runs directly in the browser, the Electron build packages the frontend together with the production Nitro server into a single, self-contained desktop application.
 
-Electron primarily acts as a lightweight wrapper around the existing web application. It launches the bundled Nitro server, opens a native application window, and manages the application's lifecycle.
+Electron primarily acts as a lightweight native wrapper around the application. It launches the bundled Nitro server using Electron's `utilityProcess`, opens a native application window, and manages the application's lifecycle.
 
 ---
 
@@ -8,12 +8,16 @@ Electron primarily acts as a lightweight wrapper around the existing web applica
 
 The Electron main process (`electron/main.cjs`) is responsible for:
 
-1. Loading the server configuration.
-2. Enforcing a single running instance (`requestSingleInstanceLock`).
-3. Starting the bundled Nitro server child process.
-4. Waiting for the HTTP server to become available.
-5. Opening the Electron window (`BrowserWindow`).
-6. Shutting down the server when the application exits.
+1. **Loading Configuration**: Reads host and port overrides from candidate paths:
+   - `userData/server-config.json`
+   - `process.resourcesPath/src/server-config.json`
+   - Relative `src/server-config.json`
+2. **Single Instance Lock**: Enforces a single running instance (`app.requestSingleInstanceLock()`).
+3. **Spawning the Server**: Spawns the bundled Nitro server (`.output/server/index.mjs`) using Electron's modern `utilityProcess.fork()` with piped stdio and passing `HOST`, `PORT`, and `REIN_DATA_DIR`.
+4. **Log Persistence**: Pipes server logs to `rein-server.log` adjacent to the executable.
+5. **Waiting for the Server**: Polls the local HTTP server (`waitForServer`) until responding.
+6. **Opening the Window**: Creates the `BrowserWindow` with native chrome, initially hidden (`show: false`), showing only when `ready-to-show` fires to prevent white flash.
+7. **Clean Teardown**: Gracefully terminates the server process when quitting.
 
 The startup sequence is:
 
@@ -21,16 +25,16 @@ The startup sequence is:
 Launch Electron
        │
        ▼
-Load Configuration (src/server-config.json)
+Acquire Single Instance Lock (exit if already running)
        │
        ▼
-Acquire Single Instance Lock
+Load Configuration (server-config.json)
        │
        ▼
-Start Nitro Server Child Process
+Spawn Server via utilityProcess.fork(.output/server/index.mjs)
        │
        ▼
-Wait for Server (Poll HTTP)
+Wait for Server (Poll HTTP until ready)
        │
        ▼
 Create BrowserWindow (show: false)
@@ -46,16 +50,14 @@ Show Window on ready-to-show
 
 ## Configuration
 
-At startup, Electron reads `src/server-config.json` to determine the address and port on which the bundled server should run.
-
-Supported configuration values are:
+At startup, Electron loads configuration options:
 
 | Option | Description | Default |
-|---------|-------------|---------|
+|---|---|---|
 | `host` | Network interface for the Nitro server | `0.0.0.0` |
 | `frontendPort` | Port used by both the server and embedded browser | `3000` |
 
-If the configuration file is unavailable or missing fields, Electron automatically falls back to these default values.
+If configuration files are missing or incomplete, Electron falls back to these default values.
 
 ---
 
@@ -63,173 +65,114 @@ If the configuration file is unavailable or missing fields, Electron automatical
 
 Rein allows only one desktop instance to run at a time.
 
-Electron uses its built-in **Single Instance Lock** (`app.requestSingleInstanceLock()`) to prevent multiple copies of the application from starting simultaneously. If another instance is launched while one is already running, the new process exits immediately and focuses the existing window.
+Electron uses `app.requestSingleInstanceLock()`:
+- If lock acquisition fails, the secondary instance immediately calls `app.quit()` and exits.
+- The primary instance listens for the `second-instance` event, restoring and focusing its existing window if minimized.
 
-This avoids conflicts such as:
-
-- multiple bundled servers attempting to use the same port,
-- duplicated GStreamer screen capture pipelines,
-- multiple tray or application windows,
-- inconsistent configuration state.
+This avoids port conflicts, duplicate GStreamer capture pipelines, and split state.
 
 ---
 
-## Starting the Server
+## Server Process Management (`utilityProcess`)
 
-Unlike development mode, the desktop application does not rely on a Vite development server.
-
-Instead, Electron launches the bundled Nitro production server that is generated during the build process:
+Unlike development mode, the desktop application runs the compiled Nitro production server generated in `.output/server/index.mjs`:
 
 ```text
-Electron
+Electron Main Process
+     │
+     ▼ (utilityProcess.fork)
+.output/server/index.mjs (srvx / Nitro Server)
      │
      ▼
-.output/server/index.mjs
-     │
-     ▼
-Nitro HTTP Server
-     │
-     ▼
-localhost:<port>
+Rein Signaling & Media Relay (Port 3000)
 ```
 
-The server process is started as a child process with the configured host and port passed through environment variables (`HOST`, `PORT`).
+The server process is spawned with environment variables:
+- `HOST`: Server interface bind address.
+- `PORT`: HTTP server port.
+- `REIN_DATA_DIR`: Electron `app.getPath('userData')` directory for user-writable `server-config.json` and `tokens.json`.
 
-Before opening the application window, Electron repeatedly checks whether the HTTP server is responding. Once the server becomes available, the frontend is loaded.
-
-Waiting for the server prevents the application from displaying a blank page while the backend is still starting.
+Stdout and stderr streams from the server process are written in real time to `rein-server.log`.
 
 ---
 
 ## BrowserWindow
 
-Once the server is ready, Electron creates the application's native window.
+Once the HTTP server responds, Electron creates the primary application window:
 
-The window:
-
-- opens the local Rein frontend,
-- provides native window management,
-- and behaves like a standard desktop application while still rendering the React interface.
-
-To improve startup appearance, the window is initially hidden (`show: false`) and is only displayed after the `ready-to-show` event.
-
-```text
-Create Window
-      │
-      ▼
-Load localhost
-      │
-      ▼
-Frontend Ready
-      │
-      ▼
-Show Window
+```javascript
+mainWindow = new BrowserWindow({
+  width: 900,
+  height: 650,
+  show: false,
+  webPreferences: {
+    nodeIntegration: false,
+    contextIsolation: true
+  }
+})
 ```
 
-This avoids the white flash that would otherwise appear while the page is loading.
+Features:
+- **Zero White-Flash**: The window remains hidden until the frontend triggers `ready-to-show`.
+- **Navigation Safety**: External URLs opened by the user are launched in the default system browser via Electron's `shell.openExternal()`.
+- **Window Management**: Window bounds, minimization, and maximization are managed natively.
 
 ---
 
 ## Application Shutdown
 
-Electron manages the lifecycle of both the application window and the bundled server child process.
-
 When the application exits:
+1. `mainWindow` closes.
+2. The `serverProcess` is killed (`serverProcess.kill()`).
+3. Electron quits.
 
-1. The BrowserWindow closes.
-2. The Nitro child process is terminated cleanly (`serverProcess.kill()`).
-3. Electron shuts down.
-
-On macOS, Electron follows the standard platform convention of keeping the application running after all windows have been closed. The user must explicitly quit the application to terminate the server.
+On macOS, closing all windows adheres to platform conventions by keeping the dock icon active until the user explicitly selects Quit.
 
 ---
 
-## Build Configuration
+## Native Modules & ASAR Packaging
 
-Electron packaging is configured through the `build` section of `package.json`.
+Rein relies on native C system bindings and DLLs that cannot execute directly from within an archived ASAR package:
 
-During packaging:
+1. **`asarUnpack`**:
+   `electron-builder` is configured in `package.json` to unpack:
+   - `koffi` (FFI library)
+   - `@imxade/inject` (Linux uinput bindings)
+2. **Bundled ViGEm Client DLL (`bin/vigme/ViGEmClient.dll`)**:
+   Packaged via `extraResources` into the application's `resourcesPath` so Windows virtual gamepad emulation functions out of the box.
 
-- the production Nitro build (`.output`) is bundled with the application,
-- Electron resources are included,
-- native binary modules (such as **Koffi** for C FFI bindings) are unpacked from the ASAR archive (`asarUnpack`),
-- platform-specific installers are generated.
-
-Native modules require direct filesystem access and therefore cannot execute from inside an ASAR archive. Rein uses `asarUnpack` so these modules remain accessible after installation.
-
-Supported build targets are:
+Supported build targets:
 
 | Platform | Package Format |
-|----------|----------------|
-| Linux | AppImage |
-| Windows | Portable executable |
-| macOS | DMG |
+|---|---|
+| Linux | AppImage, deb |
+| Windows | Portable executable, NSIS installer |
+| macOS | DMG, zip |
 
 ---
 
 ## Build Process
 
-Building the desktop application consists of two stages:
-
-### 1. Build the application
-
+### 1. Build Production App
 ```bash
 npm run build
 ```
+Generates the production frontend and compiled Nitro server inside `.output/`.
 
-This generates the production frontend and Nitro server inside the `.output` directory.
-
-### 2. Package Electron
-
+### 2. Package Desktop Installers
 ```bash
 npm run dist
 ```
-
-`electron-builder` packages the application together with the generated `.output` directory into a platform-specific installer.
-
----
-
-## Browser vs Electron
-
-Rein supports both a browser-based workflow and a packaged desktop application.
-
-| Feature | Browser (`npm run dev`) | Electron |
-|---|---|---|
-| Server | Vite development server | Bundled Nitro server |
-| Frontend | Web Browser | Embedded BrowserWindow |
-| Hot Module Reloading | ✅ | ❌ |
-| Native desktop window | ❌ | ✅ |
-| Automatic server startup | ❌ | ✅ |
-| Development tools | ✅ | Configurable |
-
-The browser version is intended for development, while the Electron build provides a self-contained desktop application suitable for end users.
+Invokes `electron-builder` to bundle `.output/`, unpacked native modules, and binary dependencies into standalone platform installers.
 
 ---
 
-## Electron Development
+## Development Mode (`npm run electron-dev`)
 
-Electron development mode allows the desktop application to run against the Vite development server instead of the production build:
+For desktop development, Rein runs Electron directly against the live Vite development server with Hot Module Reloading:
 
 ```bash
 npm run electron-dev
 ```
 
-This command launches two processes concurrently:
-
-1. Starts the Vite development server (`vite dev --host`).
-2. Waits for the server to become available before launching Electron.
-
-```text
-Vite Dev Server
-       │
-       ▼
-Wait for localhost
-       │
-       ▼
-Launch Electron
-       │
-       ▼
-Load Development Frontend
-```
-
-This workflow provides a native Electron environment while retaining the fast development experience of Vite, including hot reloading for frontend changes.
+This starts the Vite dev server with `vite dev --host` and launches Electron once the dev server port is reachable.

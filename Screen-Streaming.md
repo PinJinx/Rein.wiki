@@ -1,6 +1,6 @@
-Rein streams the desktop screen to mobile clients using **GStreamer** for screen capture and video encoding, and **WebRTC** (`werift`) for real-time delivery. GStreamer captures the desktop, converts the framerate to 60 FPS, encodes the frames into H.264 video, and transmits RTP packets over a local UDP socket (`127.0.0.1:5004`). Rein's `WebRTCManager` receives these UDP packets and writes them directly into WebRTC video tracks for all connected clients.
+Rein streams the desktop screen and system audio to remote clients using **GStreamer** for media capture and encoding, and **WebRTC** (`werift`) for real-time delivery. GStreamer captures the desktop display, encodes the frames into H.264 video, and transmits RTP packets over a local UDP socket (`127.0.0.1:5004`). In parallel, GStreamer captures system audio from the OS loopback monitor, encodes it into Opus audio, and transmits RTP packets over a second local UDP socket (`127.0.0.1:5006`). Rein's `UdpSocketManager` receives these packets and forwards them directly into WebRTC video and audio tracks for all connected clients.
 
-The HTTP server handles WebSocket signaling (`/ws`) and host engine controls (`/api/host/*`). Once negotiation is complete, encoded video is relayed with minimal latency.
+Signaling negotiation is performed over HTTP REST and SSE (`/api/rtc/*`), with host engine lifecycle controlled via `/api/host/*`. Once negotiation is complete, encoded media is relayed with sub-8ms latency and zero cloud dependency.
 
 ---
 
@@ -13,15 +13,17 @@ The HTTP server handles WebSocket signaling (`/ws`) and host engine controls (`/
 
 ## GstManager (`src/server/gstreamer/gstManager.ts`)
 
-`GstManager` manages the lifecycle of a single `gst-launch-1.0` process for the host system. Screen capture is encoded once into an H.264 RTP stream and broadcast to all active WebRTC viewer sessions via `WebRTCManager`.
+`GstManager` manages the lifecycle of a single `gst-launch-1.0` process for the host system. Screen capture and desktop audio are encoded once and broadcast to all active WebRTC viewer sessions via `WebRTCManager`.
 
 Its responsibilities include:
 
 - Initializing the platform-specific `CaptureProvider`.
-- Building the complete GStreamer pipeline.
-- Resolving GStreamer binary paths and environment variables (`GST_PLUGIN_PATH`, `DISPLAY`, `XAUTHORITY`).
-- Launching and monitoring the `gst-launch-1.0` process.
-- Reporting pipeline stdout/stderr events to the logger.
+- Auto-detecting the active audio output monitor.
+- Building the complete multi-branch GStreamer pipeline (video + audio).
+- Applying configurable encoding quality presets and dynamic framerates.
+- Resolving GStreamer binary paths and platform environment variables (`GST_PLUGIN_PATH`, `DISPLAY`, `XAUTHORITY`).
+- Launching and monitoring the `gst-launch-1.0` child process.
+- Reporting pipeline stdout/stderr events to the Winston logger.
 - Terminating the process gracefully (`SIGTERM` followed by `SIGKILL` timeout) when stopped.
 
 The overall startup flow is:
@@ -32,23 +34,57 @@ Because the capture backend is selected by `CaptureProvider`, the rest of the pr
 
 ---
 
-## Pipeline Construction
+## Video Pipeline Construction
 
-Every platform contributes its own capture source through `CaptureProvider`. After that, `GstManager` appends a common high-performance processing and encoding pipeline:
+Every platform contributes its own screen capture source through `CaptureProvider`. After that, `GstManager` appends a common high-performance processing and encoding pipeline:
 
 <img width="1096" height="394" alt="Untitled-2026-08-02-1922 (2)" src="https://github.com/user-attachments/assets/92993b2c-9c12-4b0e-84fc-6cca3e86b6f6" />
 
-### Processing & Encoding Parameters
+### Video Processing & Encoding Parameters
 
 | Stage | Purpose & Settings |
-|-------|--------------------|
+|---|---|
 | `queue` | `max-size-buffers=1, leaky=downstream` — Drops stale frames immediately if processing lags, ensuring zero buffer accumulation. |
-| `videoconvert` | Converts frames into the color format expected by `videorate` and `x264enc`. |
-| `videorate` | Standardizes output framerate to **60 FPS** (`video/x-raw,framerate=60/1`). |
-| `x264enc` | `tune=zerolatency, speed-preset=ultrafast, key-int-max=30, byte-stream=false` — Ultra-low-latency H.264 software encoder with keyframes every 30 frames (0.5s at 60 FPS). |
+| `videoconvert` | Converts frames into the color format expected by `x264enc`. |
+| `videorate` | *(Optional)* If `framerate` is configured (e.g. 60), standardizes output framerate (`video/x-raw,framerate=<N>/1`). If `framerate` is `null`/omitted, `videorate` is omitted so GStreamer passes frames at the display's native refresh rate. |
+| `x264enc` | `tune=zerolatency, key-int-max=30, byte-stream=false` — Ultra-low-latency H.264 software encoder with keyframes every 30 frames (0.5s at 60 FPS). Speed preset and bitrate are driven by `streamQuality`. |
 | `h264parse` | Formats H.264 stream into `video/x-h264,profile=baseline` for maximum WebRTC browser compatibility. |
 | `rtph264pay` | `config-interval=-1, pt=96` — Wraps H.264 NAL units into RTP packets (Payload Type 96). |
 | `udpsink` | `host=127.0.0.1, port=5004, sync=false, async=false` — Transmits RTP packets over local UDP socket without A/V sync delay. |
+
+### Stream Quality Presets
+
+`GstManager` supports three user-selectable encoding quality profiles in `src/server-config.json` or via `POST /api/config`:
+
+| Profile | Preset | Bitrate | Key Parameters | Best For |
+|---|---|---|---|---|
+| `performance` (default) | `ultrafast` | 2000 kbps | `tune=zerolatency, key-int-max=30` | High-mobility, battery savings, lowest latency |
+| `intermediate` | `superfast` | 4000 kbps | `tune=zerolatency, cabac=false, vbv-buf-capacity=600` | Balanced desktop usage and smooth video |
+| `quality` | `veryfast` | 8000 kbps | `tune=zerolatency, cabac=false, vbv-buf-capacity=500` | High-fidelity text, fine details, local gigabit Wi-Fi |
+
+---
+
+## Audio Pipeline Construction
+
+In parallel with screen capture, GStreamer captures host desktop audio, compresses it into Opus, and transmits it via UDP to port 5006 (`RTP_PORT_AUDIO`).
+
+### Audio Source Resolution
+
+1. **Custom Override**: If `audioSource` is configured in `server-config.json`, those GStreamer elements are used directly.
+2. **Windows**: Uses WASAPI desktop loopback: `wasapisrc loopback=true`.
+3. **macOS**: Uses CoreAudio system audio capture: `osxaudiosrc`.
+4. **Linux**: Auto-detects the active default sink monitor using `pactl get-default-sink` (e.g. `pulsesrc device=<sink>.monitor`), falling back to `pulsesrc`.
+
+### Audio Encoding Chain
+
+```text
+Audio Source ──► queue (max-size-buffers=10, leaky=downstream)
+             ──► audioconvert ──► audioresample
+             ──► audio/x-raw,rate=48000,channels=2
+             ──► opusenc
+             ──► rtpopuspay (pt=111)
+             ──► udpsink (host=127.0.0.1, port=5006, sync=false, async=false)
+```
 
 ---
 
@@ -67,8 +103,8 @@ export interface CaptureProvider {
 During startup, `createCaptureProvider()` detects the operating system using `os.platform()` and selects the appropriate capture backend:
 
 | Platform | Provider Implementation | GStreamer Source Elements |
-|----------|-------------------------|---------------------------|
-| Windows | `WindowsCaptureProvider` | `d3d11screencapturesrc do-timestamp=true ! queue max-size-buffers=5 leaky=downstream ! d3d11convert ! d3d11download` |
+|---|---|---|
+| Windows | `WindowsCaptureProvider` | `d3d11screencapturesrc do-timestamp=true show-cursor=true ! queue max-size-buffers=5 leaky=downstream ! d3d11convert ! d3d11download` |
 | Linux (X11) | `LinuxX11CaptureProvider` | `ximagesrc display-name=:0 use-damage=false show-pointer=true` |
 | Linux (Wayland) | `LinuxWaylandPortalCaptureProvider` | `pipewiresrc path=<nodeId> do-timestamp=true` (via D-Bus portal) |
 | macOS | `MacOSCaptureProvider` | `avfvideosrc capture-screen=true capture-screen-cursor=true` |
@@ -79,17 +115,17 @@ During startup, `createCaptureProvider()` detects the operating system using `os
 
 ### Windows — `WindowsCaptureProvider`
 
-Windows uses **DirectX 11 Desktop Duplication (DXGI)** through GStreamer's `d3d11screencapturesrc`.
+Windows uses **Direct3D 11 Desktop Duplication (DXGI)** through GStreamer's `d3d11screencapturesrc`.
 
 <img width="1047" height="140" alt="Untitled-2026-08-02-1922 (3)" src="https://github.com/user-attachments/assets/9d477ea3-fd20-42c4-9f7f-06e90c7579b1" />
 
-Using Direct3D keeps the capture process GPU-accelerated, minimizing CPU overhead during screen capture.
+Using Direct3D keeps capture GPU-accelerated with minimal CPU overhead.
 
 ---
 
 ### Linux (X11) — `LinuxX11CaptureProvider`
 
-On traditional X11 desktops, Rein captures the screen using `ximagesrc`.
+On traditional X11 desktops, Rein captures the root window using `ximagesrc`.
 
 ```text
 ximagesrc (display-name=:0, show-pointer=true)
@@ -97,8 +133,6 @@ ximagesrc (display-name=:0, show-pointer=true)
       ▼
 GStreamer Pipeline
 ```
-
-This backend captures the X11 root window directly and includes the desktop mouse cursor in the video stream.
 
 ---
 
@@ -135,13 +169,13 @@ Screen recording requires **Screen Recording** permission under **System Setting
 
 ---
 
-## WebRTC Media Relay (`WebRTCManager`)
+## WebRTC Media Relay (`UdpSocketManager`)
 
-Once RTP packets arrive at `127.0.0.1:5004`, `WebRTCManager` (`src/server/webRTC.ts`) distributes them to connected viewers:
+Once RTP packets arrive at `127.0.0.1:5004` (video) and `127.0.0.1:5006` (audio), `UdpSocketManager` (`src/server/signalling/handlers/udpSocket.ts`) distributes them to all connected viewer sessions:
 
 ```ts
-const socket = dgram.createSocket("udp4")
-socket.on("message", (msg) => {
+// Video listener
+videoSocket.on("message", (msg) => {
   for (const client of this.clients.values()) {
     try {
       client.videoTrack.writeRtp(msg)
@@ -149,32 +183,36 @@ socket.on("message", (msg) => {
     } catch {}
   }
 })
-socket.bind(5004, "127.0.0.1")
+
+// Audio listener
+audioSocket.on("message", (msg) => {
+  for (const client of this.clients.values()) {
+    try {
+      client.audioTrack.writeRtp(msg)
+      client.bytesSent += msg.length
+    } catch {}
+  }
+})
 ```
 
-This design ensures:
-
-- Screen capture and encoding occur **only once** regardless of the number of connected viewers.
+This design guarantees:
+- Screen capture and video/audio encoding occur **only once** regardless of how many viewers are connected.
 - Zero CPU/GPU duplication for multiple viewers.
-- RTP packets are forwarded directly into `werift` `MediaStreamTrack` objects in memory.
+- High-throughput UDP buffer sizing (`4MB` video, `512KB` audio) prevents packet loss under heavy load.
 
 ---
 
-## Video Parameters Summary
+## Client Video & Audio Playback Resilience
 
-| Parameter | macOS | Linux | Windows |
-|---|---|---|---|
-| Codec | H.264 (`x264enc`) | H.264 (`x264enc`) | H.264 (`x264enc`) |
-| Profile | Baseline | Baseline | Baseline |
-| Tuning | `zerolatency` | `zerolatency` | `zerolatency` |
-| Speed Preset | `ultrafast` | `ultrafast` | `ultrafast` |
-| Bitrate / Speed | Variable ultrafast | Variable ultrafast | Variable ultrafast |
-| Framerate | 60 FPS | 60 FPS | 60 FPS |
-| Keyframe Interval | Every 30 frames (0.5s) | Every 30 frames (0.5s) | Every 30 frames (0.5s) |
-| Transport | UDP `127.0.0.1:5004` | UDP `127.0.0.1:5004` | UDP `127.0.0.1:5004` |
+Mobile browsers (Chrome on Android, Safari on iOS) impose strict autoplay and backgrounding policies. Rein's `ScreenMirror` component (`src/components/Trackpad/ScreenMirror.tsx`) incorporates several hardening strategies:
+
+1. **Initial Silent Playback**: Video playback begins muted (`video.muted = true`) so the browser allows autoplay without requiring a prior user gesture.
+2. **Interaction Unmuting**: On the first user touch or pointer interaction, Rein unmutes audio (`video.muted = false`).
+3. **Freeze Prevention**: Mobile browsers often pause WebRTC video elements when switching apps or after prolonged stationary scenes. `ScreenMirror` attaches event listeners to the `pause` and `stalled` video events, calling `video.play()` immediately to prevent the mirror from freezing.
+4. **Aspect Ratio Preservation**: Displays the desktop using `object-fit: contain` with black letterboxing/pillarboxing, maintaining accurate aspect ratios while providing exact coordinate mapping for absolute touch clicks.
 
 ---
 
 ## Privacy Guarantee
 
-Rein's streaming architecture ensures desktop video stays local to your machine and network. Encoded RTP packets are sent only to local UDP port 5004 and relayed directly over encrypted WebRTC DTLS-SRTP connections to authenticated clients on your LAN. No media is ever sent to external cloud servers or third-party relays.
+Rein's streaming architecture ensures desktop media stays strictly local to your machine and network. Encoded RTP packets are sent only to local loopback UDP ports (5004/5006) and relayed directly over encrypted WebRTC DTLS-SRTP connections to authenticated clients on your LAN. No media is ever sent to external cloud servers or third-party relays.

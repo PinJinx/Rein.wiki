@@ -1,246 +1,257 @@
 ## Overview
 
-Rein uses a **WebSocket-based signaling protocol** (`/ws`) running on the main HTTP server (default port: **3000**) to negotiate WebRTC sessions.
+Rein uses a lightweight **HTTP REST and Server-Sent Events (SSE) signaling protocol** (`/api/rtc/*`) running on the main host server (default port: **3000**) to negotiate WebRTC sessions.
 
-Once signaling is complete, all real-time communication occurs over a direct **WebRTC peer connection** established between the desktop host and the viewer device. The peer connection carries both the desktop video stream and user input, providing low-latency communication while keeping signaling separate from media transport.
+Once signaling negotiation is complete, all real-time communication occurs over a direct **WebRTC peer connection** established between the desktop host and the viewer device. The peer connection carries the desktop video stream, desktop audio stream, and user input, delivering sub-8ms latency while keeping signaling cleanly separated from real-time media and input transport.
 
---- 
+---
 
-Each remote-control session establishes a single `RTCPeerConnection` for a connected viewer.
+## Session Model
+
+Each remote-control session establishes a single `RTCPeerConnection` per connected viewer device managed by `werift` on the server and the standard WebRTC API on the client.
 
 ```text
-Phone (Viewer)                         Desktop Host (werift)
+Phone / Viewer Device                   Desktop Host (werift)
 ─────────────────────────────────────────────────────────────
-WebSocket (/ws?token=...)  ◀──────▶   WebSocket Signaling Server
+REST & SSE Signaling (/api/rtc/*) ◀───▶   Signaling Route Handlers
+                                          ├── POST /api/rtc/offer
+                                          ├── POST /api/rtc/answer
+                                          ├── POST /api/rtc/ice
+                                          ├── GET  /api/rtc/session-sse
+                                          └── DELETE /api/rtc/session
 
-H.264 Video Track          ◀───────   GStreamer RTP Relay
-                                      └─► MediaStreamTrack.writeRtp()
+H.264 Video Track (pt: 96)        ◀──────   GStreamer RTP Video Relay (127.0.0.1:5004)
+                                          └─► videoTrack.writeRtp()
 
-Input DataChannels         ◀──────►   InputHandler / Native Input Backend
-  ├── input-unordered
-  └── input-ordered
+Opus Audio Track (pt: 111)        ◀──────   GStreamer RTP Audio Relay (127.0.0.1:5006)
+                                          └─► audioTrack.writeRtp()
+
+Input DataChannels                ◀─────▶   InputHandler / Platform Drivers
+  ├── input-unordered (motion/scroll/axis)
+  └── input-ordered (clicks/keys/gamepad)
 ```
 
 | Component | Purpose | Transport |
-|----------|---------|-----------|
-| **WebSocket** | WebRTC signaling (SDP, ICE, session control) | WebSocket |
-| **Video Track** | Streams the desktop display | H.264 RTP over `MediaStreamTrack` |
-| **Input – Unordered** | Mouse movement, scrolling, zoom, touch gestures | Unreliable `RTCDataChannel` (`ordered: false`, `maxRetransmits: 0`) |
-| **Input – Ordered** | Keyboard input, text, shortcuts, ping/pong | Reliable `RTCDataChannel` (`ordered: true`) |
+|---|---|---|
+| **Signaling** | WebRTC session negotiation, SDP exchange, ICE candidates, error delivery | HTTP REST + Server-Sent Events (SSE) |
+| **Video Track** | Streams the captured desktop display | H.264 RTP over `MediaStreamTrack` (`video/H264`, clockRate 90000, pt 96) |
+| **Audio Track** | Streams the captured desktop system audio | Opus RTP over `MediaStreamTrack` (`audio/opus`, clockRate 48000, 2 channels, pt 111) |
+| **Input – Unordered** | Mouse motion, scroll, pinch-to-zoom, touch contacts, analog stick axes | Unreliable `RTCDataChannel` (`ordered: false`, `maxRetransmits: 0`) |
+| **Input – Ordered** | Mouse clicks, absolute clicks, keyboard keys, text, combos, gamepad buttons, ping/pong | Reliable `RTCDataChannel` (`ordered: true`) |
 
-Using a single `RTCPeerConnection` for both media and input minimizes connection overhead while simplifying lifecycle management.
+Using a single `RTCPeerConnection` for both media (video + audio) and input minimizes connection overhead, avoids NAT traversal duplication, and simplifies session synchronization.
 
 ---
 
 # Connection Establishment
 
-A typical session proceeds as follows:
+A typical session handshake proceeds as follows:
 
 ```text
-1. Viewer opens /trackpad?token=<TOKEN>.
+1. Viewer opens /trackpad?token=<TOKEN> (or /gamepad?token=<TOKEN>).
 
-2. Client connects to
-   ws://<HOST>:<PORT>/ws?token=<TOKEN>.
+2. Client calls POST /api/rtc/offer
+   Headers: Authorization: Bearer <TOKEN> (or ?token=<TOKEN>)
 
-3. Server validates the authentication token and creates a
-   RTCPeerConnection.
+3. Server validates authentication, creates a new session ID (UUID v4),
+   and initializes a werift RTCPeerConnection instance.
 
 4. Server creates:
-      • Video MediaStreamTrack
-      • input-unordered DataChannel
-      • input-ordered DataChannel
+      • Video MediaStreamTrack (H.264)
+      • Audio MediaStreamTrack (Opus)
+      • input-unordered DataChannel (ordered: false, maxRetransmits: 0)
+      • input-ordered DataChannel (ordered: true)
 
-5. Server generates an SDP Offer and sends it over WebSocket.
+5. Server generates an SDP Offer, sets its local description, and returns:
+   { "sessionId": "<UUID>", "offer": { "type": "offer", "sdp": "..." } }
 
-6. Client sets the remote description, creates an SDP Answer,
-   and returns it over WebSocket.
+6. Client opens an SSE connection:
+   GET /api/rtc/session-sse?sessionId=<UUID>&token=<TOKEN>
+   (Receives server ICE candidates and host error events)
 
-7. Both peers exchange ICE candidates.
+7. Client sets the server's offer as remote description:
+   pc.setRemoteDescription(offer)
 
-8. ICE negotiation completes and the peer connection enters
-   the Connected state.
+8. Client creates an SDP Answer, sets its local description, and posts it:
+   POST /api/rtc/answer
+   { "sessionId": "<UUID>", "sdp": { "type": "answer", "sdp": "..." } }
 
-9. Incoming RTP packets from the local GStreamer pipeline are
-   forwarded to the MediaStreamTrack for transmission.
+9. Server applies the answer:
+   session.pc.setRemoteDescription(sdp)
+
+10. ICE Candidates are exchanged:
+    • Client gathers local candidates → POST /api/rtc/ice
+    • Server gathers candidates → pushes via GET /api/rtc/session-sse
+
+11. ICE negotiation succeeds → RTCPeerConnection enters "connected" state.
+    • RTP video packets (port 5004) and audio packets (port 5006) are forwarded to tracks.
+    • DataChannels open → user gestures and gamepad inputs flow to InputHandler.
 ```
 
 ---
 
-# WebSocket Signaling Protocol
+# HTTP REST & SSE Signaling Protocol
 
-The client connects to:
+All signaling endpoints live under `/api/rtc/*`.
 
-```text
-/ws?token=<authentication_token>
-```
+### 1. `POST /api/rtc/offer`
 
-The signaling channel is responsible only for WebRTC negotiation and session management.
+Creates a new WebRTC session on the host.
 
-## Server → Client
-
-```json
-{
-  "type": "offer",
-  "sdp": {
-    "type": "offer",
-    "sdp": "v=0\r\n..."
+- **Request**: Empty body (or optional metadata), requires Bearer token or localhost.
+- **Response `200`**:
+  ```json
+  {
+    "sessionId": "b47c9451-872e-450e-b14e-6e87d559869a",
+    "offer": {
+      "type": "offer",
+      "sdp": "v=0\r\no=- 487295729 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n..."
+    }
   }
-}
-```
+  ```
 
-```json
-{
-  "type": "ice",
-  "candidate": {
-    "candidate": "candidate:...",
-    "sdpMid": "0",
-    "sdpMLineIndex": 0
+### 2. `POST /api/rtc/answer`
+
+Applies the client's SDP answer to the active session.
+
+- **Request Body**:
+  ```json
+  {
+    "sessionId": "b47c9451-872e-450e-b14e-6e87d559869a",
+    "sdp": {
+      "type": "answer",
+      "sdp": "v=0\r\no=- ..."
+    }
   }
-}
-```
+  ```
+- **Response `200`**: `{ "ok": true }`
 
-```json
-{
-  "type": "error",
-  "errorType": "Host Error",
-  "message": "GStreamer pipeline failed"
-}
-```
+### 3. `POST /api/rtc/ice`
 
-## Client → Server
+Submits an ICE candidate gathered by the client.
 
-```json
-{
-  "type": "answer",
-  "sdp": {
-    "type": "answer",
-    "sdp": "v=0\r\n..."
+- **Request Body**:
+  ```json
+  {
+    "sessionId": "b47c9451-872e-450e-b14e-6e87d559869a",
+    "candidate": {
+      "candidate": "candidate:1 1 UDP 2122252543 192.168.1.150 54123 typ host",
+      "sdpMid": "0",
+      "sdpMLineIndex": 0
+    }
   }
-}
-```
+  ```
+- **Response `200`**: `{ "ok": true }`
 
-```json
-{
-  "type": "ice",
-  "candidate": {
-    "candidate": "candidate:...",
-    "sdpMid": "0",
-    "sdpMLineIndex": 0
-  }
-}
-```
+### 4. `GET /api/rtc/session-sse?sessionId=<UUID>&token=<TOKEN>`
 
-```json
-{
-  "type": "ping"
-}
-```
+Opens a persistent Server-Sent Events stream for the session.
+
+- **Server → Client Events**:
+  - **Host ICE Candidate**:
+    ```json
+    data: {"type":"ice","candidate":{"candidate":"candidate:...","sdpMid":"0","sdpMLineIndex":0}}
+    ```
+  - **Host Error Event**:
+    ```json
+    data: {"type":"error","errorType":"input-injector-init-failed","message":"Linux virtual input devices failed to initialize"}
+    ```
+- Any early errors that occurred during `InputHandler` construction before the SSE stream connected are buffered on the server and immediately flushed to the client upon subscription.
+
+### 5. `DELETE /api/rtc/session`
+
+Tears down an active session cleanly when the client navigates away or disconnects.
+
+- **Request Body**: `{ "sessionId": "b47c9451-872e-450e-b14e-6e87d559869a" }`
+- **Response `200`**: `{ "ok": true }`
 
 ---
 
-# Video Streaming Pipeline
+# Media Streaming Pipelines (Dual UDP Relay)
 
-Desktop capture and encoding are handled by GStreamer. The encoded H.264 RTP stream is relayed into the WebRTC stack through a local UDP socket.
+GStreamer encodes the screen display and captures the host audio loopback simultaneously. Both streams are relayed into `werift` over local loopback UDP sockets.
 
 ```text
-Desktop Capture
-       │
-       ▼
- GStreamer Pipeline
-       │
- H.264 RTP Packets
-       │
- udpsink (127.0.0.1:5004)
-       │
-       ▼
-WebRTCManager (UDP Listener)
-       │
-       ▼
-MediaStreamTrack.writeRtp()
-       │
-       ▼
-RTCPeerConnection
-       │
-       ▼
-Viewer
+Desktop Screen Capture               System Audio Monitor
+        │                                     │
+        ▼                                     ▼
+ GStreamer Pipeline                   GStreamer Pipeline
+ (x264enc, zerolatency)               (opusenc, 48kHz, 2ch)
+        │                                     │
+   udpsink 5004                          udpsink 5006
+        │                                     │
+        ▼                                     ▼
+UdpSocketManager (5004)              UdpSocketManager (5006)
+        │                                     │
+        ▼                                     ▼
+videoTrack.writeRtp()                audioTrack.writeRtp()
+        │                                     │
+        └──────────────────┬──────────────────┘
+                           ▼
+                  RTCPeerConnection
+                           │
+                           ▼
+                     Viewer Client
 ```
 
-Pipeline flow:
-
-1. `GstManager` launches the GStreamer pipeline.
-2. The pipeline sends encoded RTP packets to `127.0.0.1:5004`.
-3. `WebRTCManager` listens on the UDP socket using Node.js `dgram`.
-4. Each RTP packet is forwarded to the corresponding `MediaStreamTrack` using `writeRtp()`.
-5. The active `RTCPeerConnection` delivers the video stream to connected viewers.
-
-This architecture cleanly separates media encoding from WebRTC transport while allowing the same encoded stream to be distributed to multiple viewers.
+1. `GstManager` launches the GStreamer pipeline with independent video and audio branches.
+2. Video RTP packets are sent to `127.0.0.1:5004` (`RTP_PORT`), and audio RTP packets are sent to `127.0.0.1:5006` (`RTP_PORT_AUDIO`).
+3. `UdpSocketManager` (`src/server/signalling/handlers/udpSocket.ts`) binds dual Node.js `dgram` sockets with configured receive buffer sizes (`4MB` for video, `512KB` for audio).
+4. As packets arrive, they are written directly to `client.videoTrack.writeRtp(msg)` and `client.audioTrack.writeRtp(msg)`.
+5. If UDP socket binding fails or is disrupted, `UdpSocketManager` initiates an automatic rebind sequence with exponential backoff (starting at 500ms up to 10s).
 
 ---
 
 # Input DataChannels
 
-Two dedicated WebRTC DataChannels are created for each peer connection.
+Two dedicated WebRTC DataChannels are established for every peer connection:
 
 ### `input-unordered`
-
-Configuration:
 
 ```text
 ordered: false
 maxRetransmits: 0
 ```
 
-Used for latency-sensitive events where outdated packets should be discarded, including:
-
-- Mouse movement
-- Scrolling
-- Pinch zoom
-- Touch gestures
-- Pointer updates
-
----
+Used for high-frequency, latency-critical motion updates where discarding outdated packets prevents Head-of-Line (HoL) blocking:
+- Relative mouse movement (`move`)
+- Scroll wheel deltas (`scroll`)
+- Pinch-to-zoom deltas (`zoom`)
+- Raw multi-touch contacts (`touch`)
+- Virtual gamepad analog stick updates (`gamepad-axis`)
 
 ### `input-ordered`
-
-Configuration:
 
 ```text
 ordered: true
 ```
 
-Used for operations that require guaranteed delivery and ordering, including:
+Used for discrete state transitions and commands that must never be dropped or arrived out of sequence:
+- Mouse button down/up clicks (`click`)
+- Touchscreen absolute tap-to-click (`absoluteClick`)
+- Keyboard key events (`key`)
+- Text strings (`text`)
+- Key combinations (`combo`)
+- Clipboard commands (`copy`, `paste`)
+- Gamepad button down/up events (`gamepad`)
+- Ping/Pong keepalive and latency measurement (`ping`, `pong`)
 
-- Keyboard input
-- Text entry
-- Shortcut combinations
-- Clipboard commands
-- Ping/Pong keepalive messages
-
-When the browser receives the `ondatachannel` event, `useWebRtcStream` registers both channels with the connection manager, which routes each input event to the appropriate channel based on its reliability requirements.
+When the browser receives the `ondatachannel` event, `useWebRtcStream` registers both channels with `ConnectionProvider`, ensuring proper channel selection.
 
 ---
 
-# Connection Recovery
+# Connection Recovery & Lifecycle Management
 
-To improve reliability across unstable networks, Rein includes automatic reconnection and stream health monitoring.
+Rein handles network interruptions, mobile sleep cycles, and app backgrounding through active lifecycle supervision:
 
-### Automatic Reconnection
+### Grace-Period Disconnect Handling
+When an active connection's ICE state shifts to `disconnected`, the server does not immediately kill the session. A **10-second grace timer** (`session.disconnectTimer`) is started. If the connection re-establishes within 10 seconds (`state === "connected"`), the timer is cancelled and the session continues seamlessly without losing input state. If the connection fails permanently (`state === "failed"`) or exceeds 10 seconds, the session is cleanly purged.
 
-When the WebSocket or `RTCPeerConnection` enters a terminal state (`failed`, `disconnected`, or closes unexpectedly):
-
-1. Existing WebSocket and WebRTC resources are released.
-2. A reconnection attempt is scheduled using exponential backoff:
+### Automatic Client Reconnection
+If the peer connection fails or drops, the client `useWebRtcStream` hook cleans up existing peer connection and SSE handles and attempts reconnection using exponential backoff:
 
 ```text
-delay = min(2^attempt × 2 seconds, 30 seconds)
+delay = min(2000 * 2^attempt, 30000) ms
 ```
 
-3. Reconnection continues until either the session is restored or the maximum retry count (`MAX_RETRIES = 5`) is reached.
-
----
-
-### Video Stream Watchdog
-
-A background watchdog periodically monitors inbound WebRTC statistics.
-
-Every two seconds it inspects the `inbound-rtp` statistics for the video stream. If `bytesReceived` does not increase for 15 seconds while the connection remains active, the stream is considered stalled. Rein logs the event and automatically initiates the reconnection process to restore video playback.
+Reconnection attempts continue up to `MAX_RETRIES = 5`.

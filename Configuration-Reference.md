@@ -1,88 +1,133 @@
-All configuration is stored in `src/server-config.json`. This file is read at startup and updated at runtime via `POST /api/config`.
+Rein configuration is divided into **Server Configuration** (persisted on the host desktop) and **Client Settings** (persisted in viewer device `localStorage`).
 
 ---
 
-## `src/server-config.json`
+# Server Configuration
+
+## Resolution & Persistence Priority
+
+Rein reads initial defaults from `src/server-config.json` and writes user overrides to a user-owned writable configuration file so application bundles remain unmodified.
+
+The writable directory is resolved in the following priority order via `src/utils/configHelper.ts`:
+
+1. `REIN_DATA_DIR` environment variable (e.g. Electron `app.getPath('userData')`)
+2. `$XDG_CONFIG_HOME/rein/server-config.json`
+3. `~/.config/rein/server-config.json`
+
+---
+
+## Configuration Schema
 
 ```json
 {
   "host": "0.0.0.0",
   "frontendPort": 3000,
-  "address": "",
+  "address": "rein.local",
   "inputThrottleMs": 8,
   "sensitivity": 1.0,
-  "invertScroll": false
+  "invertScroll": false,
+  "verboseLogs": true,
+  "framerate": 60,
+  "streamQuality": "performance",
+  "uploadDir": "/home/user/Downloads/ReinShared",
+  "audioSource": "",
+  "version": "0.1.0"
 }
 ```
 
 ---
 
-## Fields
+## Fields Description
 
 ### `host`
 - **Type**: `string`
 - **Default**: `"0.0.0.0"`
-- **Description**: The bind address for the HTTP server. `"0.0.0.0"` listens on all interfaces (required for LAN access). Set to `"127.0.0.1"` to restrict to localhost only.
+- **Description**: Bind address for the HTTP server. `"0.0.0.0"` listens across all network interfaces (required for LAN access). Set to `"127.0.0.1"` to restrict to localhost.
 
 ### `frontendPort`
 - **Type**: `integer`
 - **Default**: `3000`
-- **Range**: 1–65535
-- **Description**: The TCP port for the HTTP server. All clients must connect to this port. Changing this via the Settings UI triggers a browser redirect to the new URL.
+- **Description**: The TCP port for the HTTP server and WebRTC signaling. Changing this via the Settings tab saves to config; requires server restart.
 
 ### `address`
 - **Type**: `string`
 - **Default**: `""`
-- **Description**: Optional manual override for the LAN IP address shown in the QR code. Leave empty to use automatic detection via UDP socket.
+- **Description**: Optional manual override for the host LAN IP or mDNS hostname (e.g. `"rein.local"`) encoded into the QR code. If empty, Rein auto-detects the host's LAN IP via UDP routing.
 
 ### `inputThrottleMs`
 - **Type**: `integer`
 - **Default**: `8`
-- **Range**: 1–1000
-- **Description**: Minimum time in milliseconds between `move` and `scroll` events. Lower values increase responsiveness but use more bandwidth. The default of 8ms corresponds to ~125 Hz.
+- **Description**: Minimum time in milliseconds between high-frequency motion packets (`move`, `scroll`, and `gamepad-axis`). 8ms corresponds to ~125 Hz.
 
 ### `sensitivity`
 - **Type**: `float`
 - **Default**: `1.0`
-- **Range**: 0.1–10.0
-- **Description**: Mouse pointer speed multiplier applied at the server-side motion calculation. Combined with the acceleration curve (`ACCEL_FACTOR`, `ACCEL_EXPONENT`).
+- **Range**: `0.1` – `10.0`
+- **Description**: Cursor speed multiplier applied to relative trackpad motion in the server-side acceleration algorithm. Applied immediately at runtime without restart.
 
 ### `invertScroll`
 - **Type**: `boolean`
 - **Default**: `false`
-- **Description**: When `false` (natural scrolling), swiping up scrolls content up. When `true` (traditional scrolling), swiping up scrolls content down.
+- **Description**: When `false` (natural scrolling), swiping up scrolls content up. When `true` (traditional scrolling), swiping up scrolls content down. Applied immediately at runtime.
+
+### `streamQuality`
+- **Type**: `"performance"` | `"intermediate"` | `"quality"`
+- **Default**: `"performance"`
+- **Description**: GStreamer x264 video encoding preset:
+  - `performance`: `tune=zerolatency, speed-preset=ultrafast, bitrate=2000` (lowest latency, lowest battery usage)
+  - `intermediate`: `tune=zerolatency, speed-preset=superfast, bitrate=4000, cabac=false, vbv-buf-capacity=600`
+  - `quality`: `tune=zerolatency, speed-preset=veryfast, bitrate=8000, cabac=false, vbv-buf-capacity=500` (highest clarity)
+
+### `framerate`
+- **Type**: `integer` | `null`
+- **Default**: `60`
+- **Description**: Target video framerate in FPS. When set to `null` or omitted, GStreamer omits `videorate` and passes frames at the display's native refresh rate.
+
+### `uploadDir`
+- **Type**: `string`
+- **Default**: `~/Downloads/ReinShared`
+- **Description**: Absolute host filesystem directory where files uploaded from viewer devices are stored and where the directory browser starts. Created automatically if it does not exist.
+
+### `audioSource`
+- **Type**: `string`
+- **Default**: `""` (auto-detected)
+- **Description**: Custom GStreamer pipeline source blocks for audio. If empty, Rein auto-detects `wasapisrc loopback=true` on Windows, `osxaudiosrc` on macOS, or the default sink monitor via `pactl get-default-sink` on Linux.
+
+### `verboseLogs`
+- **Type**: `boolean`
+- **Default**: `true`
+- **Description**: Enables verbose server console and SSE log streaming.
 
 ---
 
-## Runtime vs. Restart
+## Runtime vs. Restart Behavior
 
-| Setting | Applied Immediately | Requires Restart |
-|---|---|---|
-| `sensitivity` | ✅ (propagated to `WebRTCManager` → active `InputHandler` instances) | ❌ |
-| `invertScroll` | ✅ (propagated to `WebRTCManager` → active `InputHandler` instances) | ❌ |
-| `frontendPort` | ❌ | ✅ |
-| `host` | ❌ | ✅ |
-| `inputThrottleMs` | ❌ (affects new connections) | ✅ for active |
-| `address` | ✅ (next IP fetch) | ❌ |
-
----
-
-## Write Behavior
-
-Config changes submitted via `POST /api/config` immediately call `WebRTCManager.updateConfig()`, propagating input sensitivity and scroll inversion in real time to all connected client input handlers.
+| Setting | Applied Immediately at Runtime | Auto-Restarts Server Engine | Requires Full App Restart |
+|---|---|---|---|
+| `sensitivity` | ✅ (via `webrtcManager.updateConfig()`) | ❌ | ❌ |
+| `invertScroll` | ✅ (via `webrtcManager.updateConfig()`) | ❌ | ❌ |
+| `uploadDir` | ✅ (for next upload/browse) | ❌ | ❌ |
+| `streamQuality` | ❌ | ✅ (auto-invokes `restartServer()`) | ❌ |
+| `framerate` | ❌ | ✅ (auto-invokes `restartServer()`) | ❌ |
+| `address` | ✅ (for next IP fetch / QR render) | ❌ | ❌ |
+| `frontendPort` | ❌ | ❌ | ✅ |
+| `host` | ❌ | ❌ | ✅ |
 
 ---
 
-## Client-Side Settings (LocalStorage)
+## Client-Side Settings (`localStorage`)
 
-These settings are stored on the **client device** (phone/tablet) only — never sent to or stored on the server:
+These preferences are stored on the **viewer device** (phone, tablet, or browser) and survive page reloads:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `rein_sensitivity` | string (float) | `"1.0"` | Mouse sensitivity (mirrors server config) |
-| `rein_invert` | string (bool) | `"false"` | Scroll inversion (mirrors server config) |
-| `rein_theme` | `"dark"` \| `"light"` | `"dark"` | Application theme |
-| `rein_auth_token` | string | — | Cached auth token (from QR scan) |
+| `rein_auth_token` | `string` | `""` | Cached authentication token extracted from QR scan URL |
+| `rein_sensitivity` | `string` (float) | `"1.0"` | Client trackpad sensitivity |
+| `rein_invert` | `"true"` \| `"false"` | `"false"` | Scroll inversion |
+| `rein_theme` | `string` | `"dracula"` | Active DaisyUI theme |
+| `rein_mirror_paused` | `"true"` \| `"false"` | `"false"` | Pauses the screen mirror video stream on the trackpad |
+| `rein_mouse_mode` | `"true"` \| `"false"` | `"false"` | Enables touchscreen absolute click mode instead of relative trackpad mode |
+| `rein_audio_muted` | `"true"` \| `"false"` | `"false"` | Mutes incoming desktop audio playback |
+| `rein_gamepad_layout` | `string` (JSON) | — | Custom positions, scaling, and opacity for virtual gamepad thumbsticks and buttons |
 
-Note: `rein_sensitivity` and `rein_invert` are mirrored to the server on change. The server value is authoritative for active connections; the local value is used as the initial value when loading the settings page.
 

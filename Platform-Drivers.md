@@ -1,115 +1,77 @@
-The platform driver layer provides a unified interface for injecting keyboard, mouse, scroll, and touch input across different operating systems. Although each platform exposes different native APIs, Rein interacts with them through a common `PlatformInjector` interface, allowing the rest of the application to remain platform independent.
+The platform driver layer provides a unified interface for injecting keyboard, mouse, scroll, touch, and virtual gamepad input across different operating systems. Although each platform exposes different native kernel or window-manager APIs, Rein interacts with them through a common `PlatformInjector` interface, allowing the rest of the application to remain platform-independent.
 
-At startup, Rein detects the current operating system using `os.platform()` and loads the appropriate injector implementation from `src/server/drivers/`.
+At startup, Rein detects the host operating system using `os.platform()` and dynamically loads the appropriate injector implementation from `src/server/drivers/`.
 
 ---
 
 # Platform Overview
 
-| Platform | Native API | Injection Mechanism | Virtual Device / Target |
-|----------|------------|---------------------|------------------------|
-| Linux | `uinput` kernel subsystem | Koffi C FFI | `/dev/uinput` |
-| macOS | CoreGraphics | `CGEvent` | System Event Tap |
-| Windows | Win32 `SendInput` + Synthetic Pointer API | Win32 C FFI | Win32 Input Queue |
+| Platform | Mouse & Keyboard API | Touch API | Virtual Gamepad API | Virtual Devices / Interfaces |
+|---|---|---|---|---|
+| **Linux** | `@imxade/inject/linux` (uinput) | `@imxade/inject/linux` (MT Slot B) | `@imxade/inject/linux` (Xbox 360 emulation) | 5 `/dev/uinput` devices (Mouse, Abs Pointer, Keyboard, Touch, Gamepad) |
+| **macOS** | CoreGraphics (`CGEvent`) | CoreGraphics scroll/drag | IOKit `IOHIDUserDevice` (USB HID descriptor via Koffi) | System Event Tap + Virtual HID Gamepad |
+| **Windows** | Win32 `SendInput` | Synthetic Pointer API | ViGEmBus kernel driver (`ViGEmClient.dll` via Koffi) | Win32 Input Queue + Virtual Xbox 360 Controller |
+
+---
+
+# `PlatformInjector` Interface (`src/server/types.ts`)
+
+Every platform backend implements the following TypeScript contract:
+
+```typescript
+export type PlatformInjector = {
+  updateConfig(config: Partial<InputConfig>): void
+  injectMouseMove(dx: number, dy: number): void
+  // Move cursor to absolute position (x, y are desktop pixel coordinates)
+  injectMouseAbsolute(x: number, y: number): void
+  injectMouseButton(button: "left" | "right" | "middle", isDown: boolean): void
+  injectMouseWheel(dx: number, dy: number): void
+  injectKey(key: string, pos?: string): void
+  injectCombo(keys: string[]): void
+  injectText(text: string): void
+  injectTouch(contacts: TouchContact[]): void
+  injectGamepadButton(button: string, isDown: boolean): void
+  injectGamepadAxis(axis: "ls" | "rs", ax: number, ay: number): void
+  destroy(): void
+}
+```
 
 ---
 
 # Linux Driver (`src/server/drivers/linux/`)
 
-The Linux implementation uses the **uinput** kernel subsystem to create virtual input devices. Native communication with the Linux kernel is implemented using **Koffi**, allowing Rein to call required C system APIs (`open`, `ioctl`, `write`, `close`) directly without compiling native C++ Node.js add-ons.
+The Linux implementation uses the Linux **uinput** kernel subsystem via `@imxade/inject/linux` (`UinputDevice`), providing native, reliable uinput event injection without external C++ compilation during install.
 
 ## Virtual Devices
 
-Three independent virtual devices are created:
+Rein creates **five independent virtual devices** under `/dev/uinput`:
 
 ```text
 /dev/uinput
-    ├── Virtual Mouse
-    ├── Virtual Keyboard
-    └── Virtual Touch Device
+    ├── Virtual Mouse (Relative motion, buttons, scroll wheels)
+    ├── Virtual Absolute Pointer (Pixel positioning [0, 65535] for touchscreen mode)
+    ├── Virtual Keyboard (Key events)
+    ├── Virtual Multitouch (MT Protocol B slot-based multi-finger touch)
+    └── Virtual Gamepad (Xbox 360 controller: dual analog sticks, triggers, D-pad, buttons)
 ```
 
-Each device maintains its own file descriptor and exposes only the capabilities required for its specific purpose.
+Each virtual device registers with the USB bus (`BUS_USB`, vendor `0x1234` or `0x045e` for gamepad).
 
-| Device | Event Types |
-|---------|-------------|
-| Virtual Mouse | Relative movement, mouse buttons, wheel scrolling |
-| Virtual Keyboard | Keyboard key events |
-| Virtual Touch Device | Multi-touch absolute coordinates |
+| Device | Event Types & Codes | Purpose |
+|---|---|---|
+| `mouseDev` | `EV_REL`: `REL_X`, `REL_Y`, `REL_WHEEL`, `REL_HWHEEL`<br>`EV_KEY`: `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE` | Trackpad relative cursor movement, dragging, and scrolling |
+| `absMouseDev` | `EV_ABS`: `ABS_X`, `ABS_Y` (range `0..65535`)<br>`EV_KEY`: `BTN_TOUCH`, `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE` | Direct touchscreen tap-to-click. Warps cursor instantly without relative acceleration artifacts |
+| `kbDev` | `EV_KEY`: Full keyboard scancodes (`KEY_A`..`KEY_Z`, modifiers, function keys) | Keyboard typing, shortcuts, and combos |
+| `touchDev` | `EV_ABS`: `ABS_MT_SLOT`, `ABS_MT_TRACKING_ID`, `ABS_MT_POSITION_X/Y`, `ABS_MT_PRESSURE` | Multi-finger raw touch contact injection (up to 10 contacts) |
+| `gamepadDev` | `EV_ABS`: `ABS_X`, `ABS_Y`, `ABS_RX`, `ABS_RY`, `ABS_Z` (LT), `ABS_RZ` (RT), `ABS_HAT0X`, `ABS_HAT0Y`<br>`EV_KEY`: `BTN_A`, `BTN_B`, `BTN_X`, `BTN_Y`, `BTN_TL`, `BTN_TR`, `BTN_SELECT`, `BTN_START`, `BTN_THUMBL`, `BTN_THUMBR`, `BTN_MODE` | Native Xbox 360 controller emulation for Steam and Linux games |
 
----
+## Process Cleanup & Safety
 
-## Device Initialization
+To prevent orphan virtual devices if the server is abruptly stopped, `LinuxInputInjector` tracks active instances in an internal `Set` and registers process listeners on `SIGINT`, `SIGTERM`, and `exit` to destroy all open uinput devices cleanly.
 
-Creating a virtual device follows the standard Linux uinput workflow via Koffi:
+## Linux Permissions Setup
 
-1. Open `/dev/uinput` using Koffi FFI bindings.
-2. Enable supported event types using `ioctl`.
-3. Configure device metadata (name, vendor, product ID).
-4. Register the device with `UI_DEV_CREATE`.
-
-Rein performs this process automatically during startup.
-
----
-
-## Mouse Input
-
-Mouse movement is injected using Linux relative input events (`EV_REL`).
-
-Each movement generates:
-
-- `REL_X`
-- `REL_Y`
-- `SYN_REPORT`
-
-The final synchronization event commits all movement as a single input frame.
-
-### Supported Operations
-
-- Cursor movement
-- Left, middle, and right click
-- Dragging
-- Vertical scrolling
-- Horizontal scrolling
-
----
-
-## Scroll Injection
-
-Scrolling is performed using Linux wheel events.
-
-| Event | Purpose |
-|--------|---------|
-| `REL_WHEEL` | Vertical scrolling |
-| `REL_HWHEEL` | Horizontal scrolling |
-
-A configurable scaling factor is applied before injection to produce smoother scrolling across desktop environments.
-
----
-
-## Multi-Touch
-
-Touch input uses **Linux Multi-Touch Protocol B**, the modern slot-based touch protocol used throughout the Linux kernel.
-
-Each active finger is assigned its own slot containing:
-
-- Tracking ID
-- X position
-- Y position
-- Touch size
-- Pressure
-
-This enables:
-
-- Single-touch input
-- Multi-touch gestures
-- Up to 10 simultaneous touch points
-
----
-
-## Permissions
-
-Because uinput is a kernel device, appropriate permissions are required before Rein can create virtual devices:
+Creating virtual devices requires write access to `/dev/uinput`:
 
 ```bash
 sudo groupadd -f uinput
@@ -117,170 +79,87 @@ sudo usermod -aG uinput $USER
 sudo tee /etc/udev/rules.d/99-rein.rules <<EOF
 KERNEL=="uinput", MODE="0660", GROUP="uinput"
 EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger
 ```
-
-Without these permissions, Linux prevents virtual device creation.
 
 ---
 
 # macOS Driver (`src/server/drivers/mac/`)
 
-The macOS implementation uses **CoreGraphics** to generate native system input events.
+The macOS implementation uses **CoreGraphics** for mouse and keyboard injection, and **IOKit / IOHIDUserDevice** for virtual gamepad creation.
 
-Input is injected through `CGEvent`, allowing Rein to interact with the operating system exactly like physical input devices.
+## Mouse & Absolute Positioning
 
----
-
-## Mouse Input
-
-Mouse events are generated using `CGEventCreateMouseEvent()` and dispatched through the system event tap.
-
-Supported features include:
-
-- Relative cursor movement
-- Mouse buttons
-- Dragging
-- Scroll events
-
-Mouse movement is calculated from the current cursor position before being posted to the operating system.
-
----
+- **Relative Movement**: Updates internal `cursorX` and `cursorY` positions clamped to screen bounds and creates `kCGEventMouseMoved` (or `kCGEventLeftMouseDragged`/`kCGEventRightMouseDragged` when buttons are held) via `CGEventCreateMouseEvent()`.
+- **Absolute Positioning (`injectMouseAbsolute`)**: Sets `cursorX = x` and `cursorY = y` directly and dispatches a mouse move event, ensuring touchscreen taps warp the cursor to the target coordinate immediately.
+- **Scroll**: Injects smooth pixel scrolling via `CGEventCreateScrollWheelEvent2()`.
 
 ## Keyboard Input
 
-Keyboard events support two different modes:
+- **Virtual Key Codes**: Named keys (e.g. Return, Escape, Space, Arrow keys) are translated via `MAC_KEY_MAP` and injected using `CGEventCreateKeyboardEvent()`.
+- **Unicode Injection**: Arbitrary text strings are injected using `CGEventKeyboardSetUnicodeString()`, ensuring complete UTF-16 character coverage without relying on layout-dependent key codes.
 
-| Mode | Purpose |
-|------|---------|
-| Virtual key codes | Standard keyboard shortcuts and named keys |
-| Unicode injection | Arbitrary text input |
+## macOS Virtual Gamepad (`MacGamepad`)
 
-Named keys are translated using the platform key map (`src/server/drivers/keyMap.ts`), while Unicode characters are injected directly using `CGEventKeyboardSetUnicodeString()`.
+Creates a virtual HID gamepad device using the userspace **`IOHIDUserDevice` API** (available on macOS 10.15+ without requiring a kernel extension or driver kext):
+1. Loads `/System/Library/Frameworks/IOKit.framework/IOKit` and CoreFoundation via **Koffi**.
+2. Creates an `IOHIDUserDevice` configured with a standard USB HID Gamepad Report Descriptor (Usage Page `0x01`, Usage `0x05`).
+3. Dispatches 16 digital buttons, 2 analog thumbsticks (X, Y, Z, Rz in `[-32767, 32767]`), and 2 analog triggers (`[0, 255]`) via `IOHIDUserDeviceHandleReport()`.
 
----
+## macOS Accessibility Permissions
 
-## Touch & Gestures
+macOS requires Accessibility permissions to generate system input events:
 
-macOS maps trackpad gestures onto available CoreGraphics mouse and scroll events.
-
-Current support includes:
-
-- Pixel scrolling
-- Gesture phases
-- Trackpad-style interactions
-
----
-
-## Permissions
-
-CoreGraphics requires Accessibility permission before an application may generate system input:
-
-> **System Settings → Privacy & Security → Accessibility → Add your terminal or app**
-
-Without this permission, macOS silently blocks injected events.
+> **System Settings → Privacy & Security → Accessibility → Add your terminal, IDE, or Rein app**
 
 ---
 
 # Windows Driver (`src/server/drivers/windows/`)
 
-The Windows implementation combines two native APIs:
+The Windows implementation combines Win32 `SendInput`, the Synthetic Pointer API, and the ViGEmBus driver.
 
-| API | Purpose |
-|-----|---------|
-| `SendInput` | Keyboard and mouse input |
-| Synthetic Pointer API | Multi-touch injection |
+## Mouse & Absolute Positioning
 
----
-
-## Mouse Input
-
-Mouse movement is injected through the Win32 `SendInput` API using relative movement events.
-
-Supported operations include:
-
-- Cursor movement
-- Mouse buttons
-- Dragging
-- Vertical scrolling
-- Horizontal scrolling
-
----
+- **Relative Movement**: Calls `SendInput` with `MOUSEEVENTF_MOVE`.
+- **Absolute Positioning (`injectMouseAbsolute`)**: Normalizes pixel coordinates `(x, y)` over the virtual desktop coordinate space `[0, 65535]`:
+  ```ts
+  const absX = Math.round((x / config.screenWidth) * 65535)
+  const absY = Math.round((y / config.screenHeight) * 65535)
+  // Dispatched with dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+  ```
+- **Wheel Scrolling**: Injects vertical and horizontal scrolling using `MOUSEEVENTF_WHEEL` and `MOUSEEVENTF_HWHEEL`.
 
 ## Keyboard Input
 
-Windows supports two forms of keyboard injection:
+Windows supports two keyboard injection modes:
+- **Virtual Key Scan Codes**: Physical keyboard keys translated via `WIN_KEY_MAP` and sent with `KEYEVENTF_SCANCODE`.
+- **Unicode Text**: Text characters sent with `KEYEVENTF_UNICODE`, allowing direct typing of international and special characters.
 
-| Method | Used For |
-|---------|----------|
-| Scan codes | Physical keyboard keys |
-| Unicode | Direct text input |
+## Windows Virtual Gamepad (`WindowsGamepad` & ViGEmBus)
 
-Unicode injection allows Rein to type characters even when no physical key exists for that symbol.
-
----
-
-## Multi-Touch
-
-Touch events are generated through the **Synthetic Pointer API**.
-
-Each touch point stores:
-
-- Pointer ID
-- Absolute screen position
-- Pressure
-- Orientation
-- Touch state
-
-This allows Windows to receive injected touch events exactly like those produced by a physical touchscreen.
+Windows games typically require XInput / Xbox controller emulation. Rein integrates with the open-source **ViGEmBus** (Virtual Gamepad Emulation Bus) kernel driver:
+1. **DLL Resolution (`src/utils/binPaths.ts`)**: Resolves `ViGEmClient.dll` from the bundled directory (`bin/vigme/ViGEmClient.dll`) or system `PATH`.
+2. **Koffi FFI**: Loads the DLL and initializes `vigem_alloc()`, `vigem_connect()`, and `vigem_target_x360_alloc()`.
+3. **Report Updates**: Dispatches `XUSB_REPORT` structures containing digital button bitmasks (`wButtons`), trigger bytes (`bLeftTrigger`, `bRightTrigger`), and 16-bit signed thumbstick axes (`sThumbLX`, `sThumbLY`, `sThumbRX`, `sThumbRY`) via `vigem_target_x360_update()`.
+4. **Graceful Fallback**: If ViGEmBus is not installed on the Windows host, the driver logs a warning and gamepad injection operations become graceful no-ops without crashing the server.
 
 ---
 
-# Key Mapping (`src/server/drivers/keyMap.ts`)
+# Key Mapping Architecture (`src/server/drivers/keyMap.ts`)
 
-The browser sends platform-independent key names.
+The web client sends platform-neutral key identifiers (e.g. `"enter"`, `"escape"`, `"tab"`, `"control"`, `"arrowup"`, `"f5"`).
 
-Examples include:
-
-```text
-enter
-escape
-tab
-control
-shift
-arrowup
-f5
-```
-
-Each platform driver translates these logical names into its own native key codes using `keyMap.ts`.
-
-## Supported Keys
-
-| Category | Keys |
-|----------|------|
-| Modifiers | `control`, `shift`, `alt`, `meta` |
-| Navigation | `arrowup`, `arrowdown`, `arrowleft`, `arrowright`, `home`, `end`, `pageup`, `pagedown` |
-| Editing | `enter`, `backspace`, `delete`, `tab`, `escape`, `insert`, `space` |
-| Function | `f1` – `f12` |
-| Media | `volumeup`, `volumedown`, `mute` |
-| Lock Keys | `capslock`, `numlock`, `scrolllock` |
-
----
-
-# Scroll Direction
-
-The platform drivers apply the user's configured scroll direction (`invertScroll`) before injecting wheel events:
-
-| Setting | Behaviour |
-|---------|-----------|
-| `false` (default) | Natural scrolling |
-| `true` | Traditional scrolling |
+Each platform driver maintains a dedicated lookup table:
+- `LINUX_KEY_MAP`: Maps to Linux evdev scancodes (`KEY_ENTER`, `KEY_ESC`, `KEY_LEFTCTRL`, etc.).
+- `MAC_KEY_MAP`: Maps to macOS virtual key codes (e.g. `0x24` for Return, `0x35` for Escape).
+- `WIN_KEY_MAP`: Maps to Win32 virtual key codes (`VK_RETURN`, `VK_ESCAPE`, etc.).
 
 ---
 
 # Stub Driver
 
-If Rein is started on an unsupported platform or if native injection fails to initialize, a stub implementation is loaded instead:
-
-- Logs a warning for each unsupported operation
-- Reports an `unsupported-platform` error back to the application
-- Allows the rest of Rein to continue functioning normally for web testing
+If Rein is launched on an unsupported platform or if native injection initialization fails:
+- A stub injector (`createStubInjector()`) is instantiated.
+- All injection calls become safe no-ops with logged warnings.
+- An `input-injector-init-failed` error event is pushed via the session SSE stream (`/api/rtc/session-sse`), allowing the client UI to display a user-friendly troubleshooting banner.
