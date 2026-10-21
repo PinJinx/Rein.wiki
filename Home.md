@@ -2,6 +2,8 @@
 
 Rein is an open-source, cross-platform remote input system and screen mirror that transforms any phone, tablet, or browser into a powerful wireless trackpad, keyboard, gamepad, and desktop screen mirror for your desktop. Built with a TypeScript WebRTC engine ([werift](https://github.com/shinyishi/werift-webrtc)), native platform input drivers, and GStreamer video and audio capture, Rein delivers low-latency trackpad, keyboard, virtual gamepad controller, clipboard synchronization, bidirectional file sharing, and live desktop screen and audio mirroring over local networks with zero cloud dependency.
 
+https://github.com/user-attachments/assets/d18f36c0-9a10-461c-af67-c94fed059dbb
+
 The project is a **GSoC 2026** project under [AOSSIE](https://aossie.gitlab.io/).
 
 ---
