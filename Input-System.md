@@ -1,6 +1,6 @@
 The input system allows a phone, tablet, or browser to function as a wireless trackpad, keyboard, and virtual gamepad for the host computer. It converts browser touch gestures and on-screen controls into native operating system input events while maintaining sub-8ms latency and platform-independent behavior.
 
-From a user's perspective, every interaction feels immediate and natural. Internally, Rein recognizes gestures, transports them over specialized WebRTC DataChannels, validates and sanitizes incoming messages, throttles high-frequency motion, and injects native input events using the appropriate operating system drivers.
+From a user's perspective, every interaction feels immediate and natural. Internally, Rein recognizes gestures, transports them over specialized WebRTC DataChannels, validates and sanitizes incoming messages, throttles high-frequency motion, and injects native input events using cross-platform `@imxade/inject` drivers (Linux, macOS, Windows).
 
 ---
 
@@ -169,6 +169,20 @@ The client measures RTT (`Date.now() - timestamp`) every 2 seconds and reports t
 4. **Safety & Cleanup**:
    - Automatically releases mouse buttons if an injection call throws, preventing stuck clicks.
    - Clears pending motion and stick timers on session destroy.
+
+---
+
+# Cross-Platform Input Injection Layer
+
+After sanitization and throttling, `InputHandler` dispatches commands to the platform driver implementing `PlatformInjector`. All native input injection is built on `@imxade/inject`, providing lightweight low-level system input primitives without C++ compilation requirements:
+
+| Platform | Injector Class | Module | Native Injection Mechanism |
+|---|---|---|---|
+| **Linux** | `LinuxInputInjector` | `@imxade/inject/linux` | `/dev/uinput` devices (mouse, absolute pointer, keyboard, multitouch, Xbox 360 gamepad) |
+| **macOS** | `MacInputInjector` | `@imxade/inject/mac` | CoreGraphics `CGEvent` system event injection & `IOHIDUserDevice` virtual gamepad |
+| **Windows** | `WindowsInputInjector` | `@imxade/inject/windows` | Win32 `SendInput`, Synthetic Pointer API (`POINTER_TYPE_INFO`), & ViGEmBus Xbox 360 controller |
+
+For complete implementation details on virtual devices, permissions, and report structures, see [Platform Drivers](Platform-Drivers).
 
 ---
 

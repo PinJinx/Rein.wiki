@@ -52,7 +52,7 @@ The server's `UdpSocketManager` binds local UDP sockets on `127.0.0.1:5004` and 
 
 ### 5. Extended Capabilities
 
-- **Virtual Gamepad Controller (`/gamepad`)**: Full touch-based gamepad overlay (dual analog thumbsticks, D-pad, action buttons A/B/X/Y, bumpers LB/RB, triggers LT/RT, Start/Select) with customizable layouts, injecting native controller inputs via uinput on Linux, ViGEmBus on Windows, and IOHIDUserDevice on macOS.
+- **Virtual Gamepad Controller (`/gamepad`)**: Full touch-based gamepad overlay (dual analog thumbsticks, D-pad, action buttons A/B/X/Y, bumpers LB/RB, triggers LT/RT, Start/Select) with customizable layouts, injecting native controller inputs via `@imxade/inject` (uinput on Linux, ViGEmBus on Windows, and IOHIDUserDevice on macOS).
 - **Bidirectional File Sharing (`/api/files/*`)**: Allows viewers to browse host directories, download files directly from the host filesystem, and upload files to the host with live SSE notifications.
 - **System Clipboard Synchronization (`/api/clipboard/*`)**: Bidirectional text clipboard sync that interfaces with the host OS clipboard (`pbcopy`/`pbpaste` on macOS, PowerShell on Windows, `wl-clipboard`/`xclip`/`xsel` on Linux).
 - **Absolute Pointer / Touchscreen Mode**: Translates touches directly into absolute coordinates mapped to the remote screen resolution, enabling natural touchscreen operation alongside traditional trackpad mode.
@@ -116,8 +116,8 @@ All communication is **LAN-only**. STUN server (`stun:stun.l.google.com:19302`) 
 | Gst Manager | `src/server/gstreamer/gstManager.ts` | `gst-launch-1.0` process manager (x264enc + opusenc + udpsink), quality presets |
 | Capture Provider | `src/server/gstreamer/captureProvider.ts` | Platform capture source factory (X11, Wayland Portal, AVFoundation, DXGI) |
 | Linux Driver | `src/server/drivers/linux/index.ts` | Native `/dev/uinput` devices via `@imxade/inject/linux` (mouse, abs pointer, keyboard, touch, gamepad) |
-| macOS Driver | `src/server/drivers/mac/index.ts` | CoreGraphics `CGEvent` system event injection & IOHID virtual gamepad |
-| Windows Driver | `src/server/drivers/windows/index.ts` | Win32 `SendInput` + Synthetic Pointer API + ViGEmBus virtual Xbox 360 controller |
+| macOS Driver | `src/server/drivers/mac/index.ts` | CoreGraphics `CGEvent` system event injection & IOHID virtual gamepad via `@imxade/inject/mac` |
+| Windows Driver | `src/server/drivers/windows/index.ts` | Win32 `SendInput` + Synthetic Pointer API + ViGEmBus virtual Xbox 360 controller via `@imxade/inject/windows` |
 | Connection Provider | `src/contexts/ConnectionProvider.tsx` | React context: dual DataChannel routing, ping/pong RTT latency measurement |
 | File Share Context | `src/contexts/FileShareContext.tsx` | React context: remote directory explorer, file transfers, and live SSE event listener |
 | useWebRtcStream | `src/hooks/useWebRtcStream.ts` | REST + SSE signaling, RTCPeerConnection lifecycle, video watchdog, auto-reconnect |

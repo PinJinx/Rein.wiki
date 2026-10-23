@@ -9,9 +9,9 @@ This guide covers everything needed to get Rein running locally, contribute code
 | Node.js | ≥ 20 | LTS recommended |
 | npm | Bundled with Node | |
 | GStreamer | 1.20+ | Required for desktop capture and audio relay |
-| Linux: uinput access | — | Required for virtual mouse/keyboard/gamepad injection |
-| macOS: Accessibility | — | Required for CoreGraphics input injection |
-| Windows: ViGEmBus | — | Optional: required for virtual Xbox 360 controller emulation |
+| Linux: uinput access | — | Required for virtual mouse/keyboard/gamepad injection (`@imxade/inject/linux`) |
+| macOS: Accessibility | — | Required for CoreGraphics input injection (`@imxade/inject/mac`) |
+| Windows: ViGEmBus | — | Optional: required for virtual Xbox 360 controller emulation (`@imxade/inject/windows`) |
 
 ---
 
@@ -192,9 +192,9 @@ Rein/
 │   │   ├── drivers/
 │   │   │   ├── keyMap.ts         # Platform-independent key name → native scancode mapper
 │   │   │   ├── utils.ts          # Non-linear pointer acceleration calculations
-│   │   │   ├── linux/            # uinput driver via @imxade/inject (mouse, abs pointer, kb, touch, gamepad)
-│   │   │   ├── mac/              # CoreGraphics CGEvent & IOHIDUserDevice gamepad driver
-│   │   │   └── windows/          # Win32 SendInput & ViGEmBus Xbox 360 controller driver
+│   │   │   ├── linux/            # Linux uinput driver via @imxade/inject/linux (mouse, abs pointer, kb, touch, gamepad)
+│   │   │   ├── mac/              # macOS CoreGraphics & IOHIDUserDevice driver via @imxade/inject/mac
+│   │   │   └── windows/          # Windows SendInput, Synthetic Pointer, & ViGEmBus driver via @imxade/inject/windows
 │   │   ├── gstreamer/
 │   │   │   ├── captureProvider.ts# Platform screen capture source factory (X11, Wayland, DXGI, AVF)
 │   │   │   ├── gstManager.ts     # gst-launch-1.0 process manager (x264enc + opusenc + udpsink)

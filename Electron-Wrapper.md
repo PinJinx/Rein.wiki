@@ -137,7 +137,7 @@ Rein relies on native C system bindings and DLLs that cannot execute directly fr
 1. **`asarUnpack`**:
    `electron-builder` is configured in `package.json` to unpack:
    - `koffi` (FFI library)
-   - `@imxade/inject` (Linux uinput bindings)
+   - `@imxade/inject` (cross-platform native input injection library)
 2. **Bundled ViGEm Client DLL (`bin/vigme/ViGEmClient.dll`)**:
    Packaged via `extraResources` into the application's `resourcesPath` so Windows virtual gamepad emulation functions out of the box.
 

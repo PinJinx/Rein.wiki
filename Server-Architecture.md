@@ -59,7 +59,7 @@ src/server/
 │       ├── sessionStore.ts    # ClientSession map, disconnect grace timers, session events
 │       ├── fileShare.ts       # Directory browser, multipart file uploads, downloads, SSE
 │       └── debug.ts           # Session snapshots, RTT latency reporting, SSE logs
-├── drivers/                   # Platform native input injectors (Linux, macOS, Windows)
+├── drivers/                   # Cross-platform native input injectors powered by @imxade/inject (Linux, macOS, Windows)
 ├── gstreamer/                 # GstManager, CaptureProviders, D-Bus portal integration
 ├── clipboard.ts               # Host OS clipboard read/write (pbcopy/pbpaste, PS, wl-clipboard)
 ├── InputHandler.ts            # Input validation, 8ms throttle, acceleration, driver dispatch

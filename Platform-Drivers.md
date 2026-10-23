@@ -1,16 +1,16 @@
-The platform driver layer provides a unified interface for injecting keyboard, mouse, scroll, touch, and virtual gamepad input across different operating systems. Although each platform exposes different native kernel or window-manager APIs, Rein interacts with them through a common `PlatformInjector` interface, allowing the rest of the application to remain platform-independent.
+The platform driver layer provides a unified interface for injecting keyboard, mouse, scroll, touch, and virtual gamepad input across different operating systems. Built on the low-level cross-platform `@imxade/inject` library, Rein maps high-level application gestures and commands to native kernel and window-manager APIs through a common `PlatformInjector` interface, allowing the rest of the application to remain platform-independent.
 
-At startup, Rein detects the host operating system using `os.platform()` and dynamically loads the appropriate injector implementation from `src/server/drivers/`.
+At startup, Rein detects the host operating system using `os.platform()` and dynamically loads the appropriate injector implementation from `src/server/drivers/` (`@imxade/inject/linux`, `@imxade/inject/mac`, or `@imxade/inject/windows`).
 
 ---
 
 # Platform Overview
 
-| Platform | Mouse & Keyboard API | Touch API | Virtual Gamepad API | Virtual Devices / Interfaces |
-|---|---|---|---|---|
-| **Linux** | `@imxade/inject/linux` (uinput) | `@imxade/inject/linux` (MT Slot B) | `@imxade/inject/linux` (Xbox 360 emulation) | 5 `/dev/uinput` devices (Mouse, Abs Pointer, Keyboard, Touch, Gamepad) |
-| **macOS** | CoreGraphics (`CGEvent`) | CoreGraphics scroll/drag | IOKit `IOHIDUserDevice` (USB HID descriptor via Koffi) | System Event Tap + Virtual HID Gamepad |
-| **Windows** | Win32 `SendInput` | Synthetic Pointer API | ViGEmBus kernel driver (`ViGEmClient.dll` via Koffi) | Win32 Input Queue + Virtual Xbox 360 Controller |
+| Platform | Driver Module | Mouse & Keyboard API | Touch API | Virtual Gamepad API | Virtual Devices / Interfaces |
+|---|---|---|---|---|---|
+| **Linux** | `@imxade/inject/linux` | uinput (`EV_REL`, `EV_KEY`) | MT Slot B (`EV_ABS`, `ABS_MT_*`) | uinput Xbox 360 controller emulation | 5 `/dev/uinput` devices (Mouse, Abs Pointer, Keyboard, Touch, Gamepad) |
+| **macOS** | `@imxade/inject/mac` | CoreGraphics (`CGEvent`) | CoreGraphics scroll & touch drag | IOKit `IOHIDUserDevice` (USB HID report descriptor) | System Event Tap + Virtual HID Gamepad |
+| **Windows** | `@imxade/inject/windows` | Win32 `SendInput` | Synthetic Pointer API (`POINTER_TYPE_INFO`) | ViGEmBus kernel driver (`ViGEmClient.dll`) | Win32 Input Queue + Virtual Xbox 360 Controller |
 
 ---
 
@@ -87,7 +87,7 @@ sudo udevadm trigger
 
 # macOS Driver (`src/server/drivers/mac/`)
 
-The macOS implementation uses **CoreGraphics** for mouse and keyboard injection, and **IOKit / IOHIDUserDevice** for virtual gamepad creation.
+The macOS implementation uses `@imxade/inject/mac`, leveraging **CoreGraphics** for mouse and keyboard injection, and **IOKit / IOHIDUserDevice** for virtual gamepad creation.
 
 ## Mouse & Absolute Positioning
 
@@ -117,7 +117,7 @@ macOS requires Accessibility permissions to generate system input events:
 
 # Windows Driver (`src/server/drivers/windows/`)
 
-The Windows implementation combines Win32 `SendInput`, the Synthetic Pointer API, and the ViGEmBus driver.
+The Windows implementation uses `@imxade/inject/windows`, combining Win32 `SendInput`, the Synthetic Pointer API, and the ViGEmBus driver.
 
 ## Mouse & Absolute Positioning
 

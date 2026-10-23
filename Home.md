@@ -17,7 +17,7 @@ The project is a **GSoC 2026** project under [AOSSIE](https://aossie.gitlab.io/)
 | [Signaling Architecture](signaling-architecture) | HTTP REST & Server-Sent Events (SSE) signaling protocol (`/api/rtc/*`), session lifecycle, and ICE exchange |
 | [Input System](input-system) | Gesture recognition, dual DataChannels, virtual gamepad controller, absolute pointer / touchscreen mode, and clipboard sync |
 | [Screen & Audio Streaming](screen-streaming) | GStreamer H.264 & Opus pipelines, dual UDP relays (ports 5004/5006), stream quality presets, and capture providers |
-| [Platform Drivers](Platform-Drivers) | Linux (`@imxade/inject/linux` uinput), macOS (`CoreGraphics` & `IOHIDUserDevice`), and Windows (`SendInput` & `ViGEmBus`) drivers |
+| [Platform Drivers](Platform-Drivers) | Cross-platform `@imxade/inject` drivers for Linux (`uinput`), macOS (`CoreGraphics` & `IOHIDUserDevice`), and Windows (`SendInput`, Synthetic Pointer, & `ViGEmBus`) |
 | [Authentication & Security](Authentication-&-Security) | Authentication flow, timing-safe token verification, file transfer boundaries, and local network security model |
 | [Electron Wrapper](Electron-Wrapper) | Desktop application architecture, single instance lock, utility process server launcher, and packaging |
 | [Development Guide](Development-Guide) | Building, running, testing, code standards (Biome), and contributing to Rein |
